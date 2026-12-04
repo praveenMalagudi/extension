@@ -2,6 +2,23 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
+## [0.2.7] — 2026-12-04
+
+### Added
+
+- **Token usage per message**: each Claude Code or Codex turn shows the agent
+  and the tokens it consumed (in and out); hover for fresh input, cache read,
+  cache write, output, model requests and model. Read from the agent's own
+  transcript and stored with the turn, so it outlives the transcript.
+- **Token usage per session**, split by agent: a "Claude Code usage" and a
+  "Codex usage" row with totals and message counts, including messages that
+  changed no files. The running turn updates live.
+- Turn Flow shows the turn's usage in its header.
+- Sessions recorded by earlier versions are filled in from the transcripts
+  that still exist; their totals are marked "≥" because they are incomplete.
+
+Usage is reported in tokens. Neither agent records credits or cost.
+
 ## [0.2.6] — 2026-11-17
 
 ![Turn Flow: open a turn from the sidebar, replay it, and open that turn's diff](docs/images/turn-flow-demo.gif)

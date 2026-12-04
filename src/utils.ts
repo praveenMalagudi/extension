@@ -5,6 +5,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import ignore, { Ignore } from "ignore";
 
+// Turn Flow test change: harmless comment, safe to discard.
 const CONFIG_SECTION = "agentChangeGuard";
 
 const DEFAULT_IGNORED_DIRS = [
@@ -31,7 +32,10 @@ export function getIgnoredDirs(): Set<string> {
   return new Set([...configured, ".git"]);
 }
 
-/** Max bytes a file may have to be snapshotted (user-configurable, default 5 MB). */
+/**
+ * Max bytes a file may have to be snapshotted (user-configurable, default 5 MB).
+ * Turn Flow test change: harmless comment, safe to discard.
+ */
 export function getMaxSnapshotBytes(): number {
   const mb = vscode.workspace
     .getConfiguration(CONFIG_SECTION)

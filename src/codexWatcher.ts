@@ -6,6 +6,7 @@ import { SessionManager } from "./sessionManager";
 import { AgentMessageSource } from "./types";
 import { getWorkspaceFolder, promptLabel } from "./utils";
 
+// Turn Flow test change: harmless comment, safe to discard.
 const POLL_MS = 2000;
 
 /**
@@ -157,6 +158,7 @@ export class CodexWatcher implements vscode.Disposable {
         lineNumber++;
       }
       this.nextLineNumbers.set(file, lineNumber);
+      this.sessions.transcriptGrew(file);
     }
   }
 

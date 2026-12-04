@@ -2,7 +2,7 @@
   "name": "agent-change-guard",
   "displayName": "Agent Change Guard",
   "description": "Agent change tracker for Claude Code, Codex, and Cursor: track, diff, checkpoint, and revert AI agent file changes without touching git.",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "PraveenMalagudi",
   "license": "MIT",
   "repository": {

@@ -15,7 +15,9 @@ import {
   StepStatus,
   TurnStep,
   TurnTrace,
+  TurnUsage,
 } from "./types";
+import { addUsage, emptyUsage } from "./usage";
 import { getWorkspaceFolder, promptLabel, toRelativePath } from "./utils";
 
 /** Stop reading a turn after this many transcript lines. */
@@ -183,7 +185,7 @@ async function readTurnFrom(
   let prompt: string | undefined;
   let startedAt: number | undefined;
   let truncated = false;
-  await forEachLine(source.transcriptPath, start, (line, lineNumber) => {
+  const visit = (line: string, lineNumber: number): boolean => {
     if (lineNumber === start) {
       prompt = format.extract(line);
       startedAt = parseTime(parseJson(line)?.timestamp);
@@ -198,11 +200,21 @@ async function readTurnFrom(
     }
     parser.consume(line);
     return true;
-  });
+  };
+  await forEachLine(
+    source.transcriptPath,
+    start,
+    visit,
+    parser.prime ? (line) => parser.prime!(line) : undefined,
+  );
   if (prompt === undefined) {
     return undefined;
   }
   await parser.finish();
+  const usage = parser.usage();
+  if (usage && truncated) {
+    usage.partial = true;
+  }
   return {
     agent: source.agent,
     prompt,
@@ -210,6 +222,7 @@ async function readTurnFrom(
     endedAt: parser.lastTimestamp ?? startedAt,
     steps: parser.steps,
     truncated,
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -281,8 +294,15 @@ interface TraceParser {
   readonly steps: TurnStep[];
   readonly lastTimestamp: number | undefined;
   consume(line: string): void;
+  /**
+   * See a line from before the turn. Only for agents whose transcript
+   * carries running state the turn's own lines depend on.
+   */
+  prime?(line: string): void;
   /** Load anything that lives outside the turn's lines (subagents). */
   finish(): Promise<void>;
+  /** Tokens the turn consumed; undefined when the transcript records none. */
+  usage(): TurnUsage | undefined;
 }
 
 /**
@@ -290,6 +310,11 @@ interface TraceParser {
  * assistant entries; their outcomes are `tool_result` blocks in the next user
  * entry, whose `toolUseResult` carries structured details (patches, files a
  * Bash command edited, the id of a launched subagent).
+ *
+ * Every assistant entry carries the `usage` of the API response it came from.
+ * One response is logged as several entries (one per content block), each
+ * repeating the same usage, so usage is kept per `message.id` and counted
+ * once. Subagents log theirs in their own transcripts, which are read too.
  */
 class ClaudeParser implements TraceParser {
   readonly steps: TurnStep[] = [];
@@ -297,11 +322,37 @@ class ClaudeParser implements TraceParser {
   private readonly byId = new Map<string, TurnStep>();
   private readonly subagents: { step: TurnStep; agentId: string }[] = [];
 
-  /** `dir` holds subagent transcripts: `<session>/subagents/agent-<id>.jsonl`. */
+  /**
+   * `dir` holds subagent transcripts: `<session>/subagents/agent-<id>.jsonl`.
+   * `responses` is shared with the subagent parsers, so a response is counted
+   * once wherever it was logged.
+   */
   constructor(
     private readonly dir: string,
     private readonly depth: number,
+    private readonly responses = new Map<string, { usage: any; model?: string }>(),
   ) {}
+
+  usage(): TurnUsage | undefined {
+    const total = emptyUsage();
+    const models: string[] = [];
+    for (const { usage, model } of this.responses.values()) {
+      addUsage(total, {
+        input: count(usage.input_tokens),
+        cacheRead: count(usage.cache_read_input_tokens),
+        cacheWrite: count(usage.cache_creation_input_tokens),
+        output: count(usage.output_tokens),
+        requests: 1,
+      });
+      if (model && !models.includes(model)) {
+        models.push(model);
+      }
+    }
+    if (total.requests === 0) {
+      return undefined;
+    }
+    return { ...total, ...(models.length > 0 ? { models } : {}) };
+  }
 
   consume(line: string): void {
     if (
@@ -319,6 +370,14 @@ class ClaudeParser implements TraceParser {
     const timestamp = parseTime(entry.timestamp);
     if (entry.type === "assistant") {
       this.lastTimestamp = timestamp ?? this.lastTimestamp;
+      // "<synthetic>" entries are messages Claude Code wrote itself (such as
+      // an API error notice): no request was made for them.
+      const responseId = str(entry.message.id) ?? str(entry.uuid);
+      const model = str(entry.message.model);
+      if (responseId && isObject(entry.message.usage) && model !== "<synthetic>") {
+        // Later entries of a response win: they carry its final counts.
+        this.responses.set(responseId, { usage: entry.message.usage, model });
+      }
       content.forEach((block: any, i: number) => {
         if (block?.type === "tool_use" && typeof block.id === "string") {
           this.add(claudeToolStep(block, timestamp));
@@ -357,7 +416,7 @@ class ClaudeParser implements TraceParser {
     }
     for (const { step, agentId } of this.subagents) {
       const file = path.join(this.dir, `agent-${agentId}.jsonl`);
-      const parser = new ClaudeParser(this.dir, this.depth + 1);
+      const parser = new ClaudeParser(this.dir, this.depth + 1, this.responses);
       try {
         await forEachLine(file, 1, (line) => {
           parser.consume(line);
@@ -503,13 +562,86 @@ function claudeToolStep(block: any, timestamp: number | undefined): TurnStep {
  * `function_call` / `custom_tool_call` (`apply_patch` edits files), matched to
  * their `*_output` payloads by `call_id`. Codex also records each patch it
  * applied as an `event_msg` / `item_completed` item of type `FileChange`.
+ *
+ * Usage arrives as `event_msg` / `token_count` entries holding the running
+ * total for the whole conversation. Codex repeats them (often re-emitting the
+ * previous turn's last total at the start of the next turn), so a turn's
+ * usage is how far the total moved during it, not a sum of the events. The
+ * total as of the turn's start comes from the lines before it (`prime`).
  */
 class CodexParser implements TraceParser {
   readonly steps: TurnStep[] = [];
   lastTimestamp: number | undefined;
   private readonly byId = new Map<string, TurnStep>();
+  /** Latest running total seen, before or during the turn. */
+  private runningTotal: CodexTokens | undefined;
+  private readonly spent = emptyUsage();
+  /** Model in effect when the turn started, and models set during it. */
+  private priorModel: string | undefined;
+  private readonly models: string[] = [];
+
+  prime(line: string): void {
+    if (line.includes('"token_count"')) {
+      const info = codexTokenInfo(parseJson(line));
+      this.runningTotal = info?.total ?? this.runningTotal;
+    } else if (line.includes('"turn_context"')) {
+      this.priorModel = codexTurnModel(parseJson(line)) ?? this.priorModel;
+    }
+  }
+
+  usage(): TurnUsage | undefined {
+    if (this.spent.requests === 0) {
+      return undefined;
+    }
+    const models =
+      this.models.length > 0 ? this.models : this.priorModel ? [this.priorModel] : [];
+    return { ...this.spent, ...(models.length > 0 ? { models } : {}) };
+  }
+
+  /** Returns true when the entry was a usage or model record. */
+  private consumeUsage(entry: any): boolean {
+    const model = codexTurnModel(entry);
+    if (model) {
+      if (!this.models.includes(model)) {
+        this.models.push(model);
+      }
+      return true;
+    }
+    if (entry?.type !== "event_msg" || entry.payload?.type !== "token_count") {
+      return false;
+    }
+    const info = codexTokenInfo(entry);
+    if (!info) {
+      return true; // A rate-limit update without token counts.
+    }
+    const previous = this.runningTotal;
+    this.runningTotal = info.total;
+    if (previous && sameTokens(previous, info.total)) {
+      return true; // Re-emitted total: nothing new was spent.
+    }
+    // The move since the previous total is what this request cost. Without a
+    // previous total (the conversation's first request), or if the total was
+    // reset, fall back on the request's own count, else the total itself.
+    let delta = previous ? subtractTokens(info.total, previous) : undefined;
+    delta ??= info.last ?? info.total;
+    addUsage(this.spent, {
+      // Codex counts cached tokens as part of input_tokens.
+      input: Math.max(0, delta.input - delta.cached),
+      cacheRead: delta.cached,
+      cacheWrite: delta.cacheWrite,
+      output: delta.output,
+      requests: 1,
+    });
+    return true;
+  }
 
   consume(line: string): void {
+    if (
+      (line.includes('"token_count"') || line.includes('"turn_context"')) &&
+      this.consumeUsage(parseJson(line))
+    ) {
+      return;
+    }
     const fileChange = line.includes('"FileChange"');
     if (!fileChange && !line.includes('"response_item"')) {
       return;
@@ -665,6 +797,68 @@ class CodexParser implements TraceParser {
     }
     return undefined;
   }
+}
+
+/** Token counts as Codex reports them; `cached` is part of `input`. */
+interface CodexTokens {
+  input: number;
+  cached: number;
+  cacheWrite: number;
+  output: number;
+}
+
+function codexTokens(value: unknown): CodexTokens | undefined {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  return {
+    input: count(value.input_tokens),
+    cached: count(value.cached_input_tokens),
+    cacheWrite: count(value.cache_write_input_tokens),
+    output: count(value.output_tokens),
+  };
+}
+
+/** The running total and the last request's count of a `token_count` entry. */
+function codexTokenInfo(
+  entry: any,
+): { total: CodexTokens; last?: CodexTokens } | undefined {
+  if (entry?.type !== "event_msg" || entry.payload?.type !== "token_count") {
+    return undefined;
+  }
+  const info = entry.payload.info;
+  const total = codexTokens(info?.total_token_usage);
+  if (!total) {
+    return undefined;
+  }
+  // Some older rollouts record only `total_tokens` for the last request.
+  const last = codexTokens(info.last_token_usage);
+  return { total, ...(last && last.input + last.output > 0 ? { last } : {}) };
+}
+
+/** Model named by a `turn_context` entry. */
+function codexTurnModel(entry: any): string | undefined {
+  return entry?.type === "turn_context" ? str(entry.payload?.model) : undefined;
+}
+
+function sameTokens(a: CodexTokens, b: CodexTokens): boolean {
+  return (
+    a.input === b.input &&
+    a.cached === b.cached &&
+    a.cacheWrite === b.cacheWrite &&
+    a.output === b.output
+  );
+}
+
+/** `a - b`, or undefined if any count went down (the total was reset). */
+function subtractTokens(a: CodexTokens, b: CodexTokens): CodexTokens | undefined {
+  const delta = {
+    input: a.input - b.input,
+    cached: a.cached - b.cached,
+    cacheWrite: a.cacheWrite - b.cacheWrite,
+    output: a.output - b.output,
+  };
+  return Object.values(delta).some((n) => n < 0) ? undefined : delta;
 }
 
 function codexFunctionStep(
@@ -936,11 +1130,13 @@ function addHunkCounts(step: TurnStep, hunks: unknown[]): void {
 /**
  * Call `visit` for each line from 1-based `fromLine` until it returns false.
  * Lines are numbered the same way the transcript watchers number them.
+ * `before`, when given, sees every line ahead of `fromLine`.
  */
 async function forEachLine(
   file: string,
   fromLine: number,
   visit: (line: string, lineNumber: number) => boolean,
+  before?: (line: string) => void,
 ): Promise<void> {
   const stream = fs.createReadStream(file, { encoding: "utf8" });
   const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -953,7 +1149,9 @@ async function forEachLine(
   try {
     for await (const line of lines) {
       lineNumber++;
-      if (lineNumber >= fromLine && !visit(line, lineNumber)) {
+      if (lineNumber < fromLine) {
+        before?.(line);
+      } else if (!visit(line, lineNumber)) {
         break;
       }
     }
@@ -1075,6 +1273,11 @@ function clipDetail(text: string | undefined): string | undefined {
 
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+/** A token count: a non-negative finite number, else 0. */
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function asArray(value: unknown): any[] {

@@ -40,6 +40,45 @@ export interface AgentMessageSource {
   lineNumber?: number;
 }
 
+// ---- Token usage ------------------------------------------------------------
+
+/** An agent whose transcripts record what each turn consumed. */
+export type UsageAgent = AgentMessageSource["agent"];
+
+/**
+ * Tokens an agent consumed, as its own transcript reports them. The four
+ * token counts do not overlap: together they are everything the model
+ * processed. Neither agent records credits or money, only tokens.
+ */
+export interface TokenUsage {
+  /** Input tokens sent fresh, i.e. not served from the prompt cache. */
+  input: number;
+  /** Input tokens read back from the prompt cache. */
+  cacheRead: number;
+  /** Input tokens written to the prompt cache. */
+  cacheWrite: number;
+  /** Output tokens, including reasoning/thinking. */
+  output: number;
+  /** Model requests the tokens were spent on. */
+  requests: number;
+}
+
+/** What one turn (one user message) consumed. */
+export interface TurnUsage extends TokenUsage {
+  /** Models that answered, in order of first use. */
+  models?: string[];
+  /** The turn was too long to read completely: the counts are a lower bound. */
+  partial?: boolean;
+}
+
+/** What all counted turns of one agent consumed in a session. */
+export interface AgentUsageTotal extends TokenUsage {
+  /** Turns (user messages) counted, whether or not they changed files. */
+  turns: number;
+}
+
+export type SessionUsage = Partial<Record<UsageAgent, AgentUsageTotal>>;
+
 /**
  * A checkpoint marks an agent-turn boundary (one user message → one turn of
  * work). It records every file that changed since the previous checkpoint
@@ -53,6 +92,12 @@ export interface Checkpoint {
   source?: AgentMessageSource;
   createdAt: number;
   files: CheckpointFile[];
+  /**
+   * Tokens the turn consumed, stored when the turn closes so it outlives the
+   * agent's transcript. Undefined for manual checkpoints and for turns whose
+   * transcript could not be read.
+   */
+  usage?: TurnUsage;
 }
 
 // ---- Turn traces (read on demand from agent transcripts, never persisted) ---
@@ -117,6 +162,8 @@ export interface TurnTrace {
   steps: TurnStep[];
   /** True when the turn was too long to read completely. */
   truncated: boolean;
+  /** Tokens the turn consumed, when the transcript records any. */
+  usage?: TurnUsage;
 }
 
 export interface AgentSession {
@@ -136,4 +183,15 @@ export interface AgentSession {
   /** Source for the in-progress turn's latest user message. */
   currentTurnSource?: AgentMessageSource;
   status: SessionStatus;
+  /** Tokens consumed by the turns closed so far, per agent. */
+  usage?: SessionUsage;
+  /** The in-progress turn's usage is already included in `usage`. */
+  currentTurnCounted?: boolean;
+  /**
+   * `usage` is known to miss turns: a transcript was unreadable, or the
+   * session predates usage tracking and was filled in afterwards.
+   */
+  usagePartial?: boolean;
+  /** Set once usage is tracked (or was backfilled) for this session. */
+  usageVersion?: 1;
 }

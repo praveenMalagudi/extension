@@ -15,8 +15,8 @@ const EMPTY_SCHEME = "agentguard-empty";
 
 export function activate(context: vscode.ExtensionContext): void {
   const snapshots = new SnapshotManager(context);
-  const sessions = new SessionManager(context, snapshots);
   const traces = new TurnTraces();
+  const sessions = new SessionManager(context, snapshots, traces);
   const tree = new AgentTreeProvider(sessions, traces);
   const statusBar = createStatusBar(sessions);
   const flowActions: TurnFlowActions = {
@@ -42,6 +42,11 @@ export function activate(context: vscode.ExtensionContext): void {
   if (sessions.getActiveSession()) {
     void sessions.reconcile();
   }
+  // Sessions recorded by versions without token usage: fill it in from the
+  // transcripts that still exist.
+  void sessions.backfillUsage().catch((err) =>
+    console.error("Agent Change Guard: could not backfill token usage", err),
+  );
 
   const register = (
     command: string,

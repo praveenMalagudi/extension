@@ -243,6 +243,8 @@
       prompt,
       more,
       el("div", { class: "stats" }, stats.join(" · ")),
+      // Tokens the turn consumed; hover for the breakdown.
+      model.usage ? el("div", { class: "stats usage", title: model.usageDetail || "" }, model.usage) : null,
       actions,
     );
   }

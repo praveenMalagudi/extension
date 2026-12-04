@@ -4,18 +4,31 @@ import { TurnTraces, pathKey, unexplainedChanges } from "./turnTrace";
 import {
   AgentChangedFile,
   AgentSession,
+  AgentUsageTotal,
   ChangeStatus,
   Checkpoint,
   CheckpointFile,
   StepKind,
   StepStatus,
   TurnStep,
+  TurnUsage,
+  UsageAgent,
 } from "./types";
+import {
+  AGENT_NAME,
+  AGENT_SHORT_NAME,
+  USAGE_AGENTS,
+  formatTokens,
+  totalTokens,
+  usageBreakdown,
+  usageSummary,
+} from "./usage";
 import { toAbsolutePath } from "./utils";
 
 /**
  * Tree shape:
  *   session
+ *   ├─ usage row per agent (tokens the session consumed) — when known
  *   ├─ checkpoint #1 (one per agent turn)      — only when checkpoints exist
  *   │   ├─ file (diff = that turn's pre ↔ post)
  *   │   └─ "Agent steps" (from the transcript) — when the turn has one
@@ -26,6 +39,16 @@ import { toAbsolutePath } from "./utils";
  */
 export type TreeNode =
   | { kind: "session"; session: AgentSession }
+  | {
+      kind: "usage";
+      sessionId: string;
+      agent: UsageAgent;
+      total: AgentUsageTotal;
+      /** Includes a turn that is still running. */
+      live: boolean;
+      /** Some of the session's turns are missing from the total. */
+      partial: boolean;
+    }
   | {
       kind: "checkpoint";
       sessionId: string;
@@ -119,10 +142,12 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     this._onDidChangeTreeData.fire();
   }
 
-  getTreeItem(node: TreeNode): vscode.TreeItem {
+  getTreeItem(node: TreeNode): vscode.TreeItem | Promise<vscode.TreeItem> {
     switch (node.kind) {
       case "session":
         return this.sessionItem(node.session);
+      case "usage":
+        return this.usageItem(node);
       case "checkpoint":
         return this.checkpointItem(node.index, node.checkpoint);
       case "pendingGroup":
@@ -144,21 +169,42 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
     if (node.kind === "session") {
       const session = node.session;
+      const { totals, current, partial } = await this.sessions.usageOf(session);
+      const children: TreeNode[] = [];
+      for (const agent of USAGE_AGENTS) {
+        const total = totals[agent];
+        if (total) {
+          children.push({
+            kind: "usage",
+            sessionId: session.id,
+            agent,
+            total,
+            live:
+              current !== undefined &&
+              session.currentTurnSource?.agent === agent,
+            partial,
+          });
+        }
+      }
       if (session.checkpoints.length === 0) {
         // Manual session without turn boundaries: flat cumulative list.
-        return session.changedFiles.map(
-          (file) =>
-            ({ kind: "file", sessionId: session.id, file }) as TreeNode,
+        return children.concat(
+          session.changedFiles.map(
+            (file) =>
+              ({ kind: "file", sessionId: session.id, file }) as TreeNode,
+          ),
         );
       }
-      const children: TreeNode[] = session.checkpoints.map(
-        (checkpoint, index) =>
-          ({
-            kind: "checkpoint",
-            sessionId: session.id,
-            index,
-            checkpoint,
-          }) as TreeNode,
+      children.push(
+        ...session.checkpoints.map(
+          (checkpoint, index) =>
+            ({
+              kind: "checkpoint",
+              sessionId: session.id,
+              index,
+              checkpoint,
+            }) as TreeNode,
+        ),
       );
       if (session.pendingFiles.length > 0 || session.status === "active") {
         children.push({ kind: "pendingGroup", session });
@@ -219,21 +265,37 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return [];
   }
 
-  private sessionItem(session: AgentSession): vscode.TreeItem {
+  private async sessionItem(session: AgentSession): Promise<vscode.TreeItem> {
     const item = new vscode.TreeItem(
       session.title,
       vscode.TreeItemCollapsibleState.Expanded,
     );
     const count = session.changedFiles.length;
     const turns = session.checkpoints.length;
+    const { totals, partial } = await this.sessions.usageOf(session);
+    const used = USAGE_AGENTS.flatMap((agent) =>
+      totals[agent] ? [{ agent, total: totals[agent]! }] : [],
+    );
+    const tokens = used.reduce((sum, u) => sum + totalTokens(u.total), 0);
     item.description =
       `${session.status} · ${count} file${count === 1 ? "" : "s"}` +
-      (turns > 0 ? ` · ${turns} turn${turns === 1 ? "" : "s"}` : "");
+      (turns > 0 ? ` · ${turns} turn${turns === 1 ? "" : "s"}` : "") +
+      (used.length > 0
+        ? ` · ${partial ? "≥ " : ""}${formatTokens(tokens)} tokens`
+        : "");
     item.tooltip = new vscode.MarkdownString(
       `**${session.title}**\n\n` +
         `Agent: ${session.agent}\n\n` +
         `Status: ${session.status}\n\n` +
-        `Started: ${new Date(session.startedAt).toLocaleString()}`,
+        `Started: ${new Date(session.startedAt).toLocaleString()}` +
+        used
+          .map(
+            ({ agent, total }) =>
+              `\n\n${AGENT_NAME[agent]}: ${usageSummary(total)} ` +
+              `(${messages(total.turns)})`,
+          )
+          .join("") +
+        (used.length > 0 && partial ? `\n\n${PARTIAL_NOTE}` : ""),
     );
     item.iconPath = new vscode.ThemeIcon(
       session.status === "active" ? "play-circle" : "history",
@@ -246,6 +308,33 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return item;
   }
 
+  private usageItem(
+    node: Extract<TreeNode, { kind: "usage" }>,
+  ): vscode.TreeItem {
+    const { agent, total } = node;
+    const item = new vscode.TreeItem(
+      `${AGENT_NAME[agent]} usage`,
+      vscode.TreeItemCollapsibleState.None,
+    );
+    item.description =
+      `${node.partial ? "≥ " : ""}${usageSummary(total)} · ${messages(total.turns)}` +
+      (node.live ? " · running" : "");
+    const md = new vscode.MarkdownString();
+    md.appendText(
+      `Tokens ${AGENT_NAME[agent]} consumed in this session, ` +
+        `over ${messages(total.turns)}` +
+        `${node.live ? " (including the one still running)" : ""}.\n\n`,
+    );
+    md.appendText(usageBreakdown(total).join("\n\n"));
+    if (node.partial) {
+      md.appendText(`\n\n${PARTIAL_NOTE}`);
+    }
+    item.tooltip = md;
+    item.iconPath = new vscode.ThemeIcon("graph");
+    item.contextValue = "agentUsage";
+    return item;
+  }
+
   private checkpointItem(
     index: number,
     checkpoint: Checkpoint,
@@ -255,13 +344,19 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       vscode.TreeItemCollapsibleState.Collapsed,
     );
     const count = checkpoint.files.length;
-    item.description = `${count} file${count === 1 ? "" : "s"}`;
-    item.tooltip = new vscode.MarkdownString(
+    item.description = turnDescription(
+      checkpoint.source?.agent,
+      checkpoint.usage,
+      `${count} file${count === 1 ? "" : "s"}`,
+    );
+    const tooltip = new vscode.MarkdownString(
       `**${checkpoint.label}**\n\n` +
         `${new Date(checkpoint.createdAt).toLocaleString()}\n\n` +
-        sourceTooltip(checkpoint.source) +
-        `Right-click to restore the workspace to this point.`,
+        sourceTooltip(checkpoint.source),
     );
+    appendUsage(tooltip, checkpoint.source?.agent, checkpoint.usage);
+    tooltip.appendMarkdown(`Right-click to restore the workspace to this point.`);
+    item.tooltip = tooltip;
     item.iconPath = new vscode.ThemeIcon("milestone");
     item.contextValue = checkpoint.source
       ? "agentCheckpoint.source"
@@ -269,15 +364,27 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return item;
   }
 
-  private pendingGroupItem(session: AgentSession): vscode.TreeItem {
+  private async pendingGroupItem(session: AgentSession): Promise<vscode.TreeItem> {
     const count = session.pendingFiles.length;
+    const agent = session.currentTurnSource?.agent;
+    const { current } = await this.sessions.usageOf(session);
     const item = new vscode.TreeItem(
       session.currentTurnLabel ?? "Current turn",
       count > 0
         ? vscode.TreeItemCollapsibleState.Expanded
         : vscode.TreeItemCollapsibleState.None,
     );
-    item.description = `in progress · ${count} file${count === 1 ? "" : "s"}`;
+    item.description = turnDescription(
+      agent,
+      current,
+      `${count} file${count === 1 ? "" : "s"}`,
+      "in progress",
+    );
+    if (agent && current) {
+      const tooltip = new vscode.MarkdownString();
+      appendUsage(tooltip, agent, current, "so far");
+      item.tooltip = tooltip;
+    }
     item.iconPath = new vscode.ThemeIcon("loading~spin");
     item.contextValue = session.currentTurnSource
       ? "agentPendingGroup.source"
@@ -396,6 +503,49 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     }
     return item;
   }
+}
+
+const PARTIAL_NOTE =
+  "Some turns are missing from these totals: their transcript could not be " +
+  "read, or the session was recorded before usage was tracked.";
+
+function messages(count: number): string {
+  return `${count} message${count === 1 ? "" : "s"}`;
+}
+
+/** "in progress · Claude · 1.2M in · 8.4k out · 3 files". */
+function turnDescription(
+  agent: UsageAgent | undefined,
+  usage: TurnUsage | undefined,
+  files: string,
+  state?: string,
+): string {
+  const parts: string[] = state ? [state] : [];
+  if (agent) {
+    parts.push(AGENT_SHORT_NAME[agent]);
+    if (usage) {
+      parts.push(`${usage.partial ? "≥ " : ""}${usageSummary(usage)}`);
+    }
+  }
+  parts.push(files);
+  return parts.join(" · ");
+}
+
+/** A turn's usage breakdown, as plain text (model names come from transcripts). */
+function appendUsage(
+  md: vscode.MarkdownString,
+  agent: UsageAgent | undefined,
+  usage: TurnUsage | undefined,
+  qualifier?: string,
+): void {
+  if (!agent || !usage) {
+    return;
+  }
+  md.appendText(
+    `${AGENT_NAME[agent]} usage for this message` +
+      `${qualifier ? ` ${qualifier}` : ""}:\n\n`,
+  );
+  md.appendText(usageBreakdown(usage).join("\n\n") + "\n\n");
 }
 
 /** Steps worth listing in the tree: tool calls, not the agent's messages. */

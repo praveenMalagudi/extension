@@ -134,6 +134,7 @@ export class ClaudeWatcher implements vscode.Disposable {
         lineNumber++;
       }
       this.nextLineNumbers.set(name, lineNumber);
+      this.sessions.transcriptGrew(file);
     }
   }
 

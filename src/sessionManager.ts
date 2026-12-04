@@ -3,6 +3,7 @@ import * as fsp from "fs/promises";
 import * as path from "path";
 import * as vscode from "vscode";
 import { SnapshotManager } from "./snapshotManager";
+import { TurnTraces } from "./turnTrace";
 import {
   AgentChangedFile,
   AgentMessageSource,
@@ -11,7 +12,10 @@ import {
   ChangeStatus,
   Checkpoint,
   CheckpointFile,
+  SessionUsage,
+  TurnUsage,
 } from "./types";
+import { addTurnUsage, cloneSessionUsage } from "./usage";
 import {
   generateId,
   getMaxSnapshotBytes,
@@ -23,6 +27,8 @@ import {
 
 const STORAGE_KEY = "agentChangeGuard.sessions";
 const PERSIST_DEBOUNCE_MS = 250;
+/** How often views are refreshed while the in-progress turn's transcript grows. */
+const LIVE_USAGE_REFRESH_MS = 5000;
 
 /**
  * A file's resolved state at a given checkpoint boundary.
@@ -50,6 +56,7 @@ export class SessionManager {
   private activeSessionId: string | undefined;
   private watcher: vscode.FileSystemWatcher | undefined;
   private persistTimer: NodeJS.Timeout | undefined;
+  private liveUsageTimer: NodeJS.Timeout | undefined;
 
   /**
    * Paths we are about to write to during a revert/restore. The watcher
@@ -60,6 +67,7 @@ export class SessionManager {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly snapshots: SnapshotManager,
+    private readonly traces: TurnTraces,
   ) {
     this.sessions = context.workspaceState.get<AgentSession[]>(
       STORAGE_KEY,
@@ -142,6 +150,7 @@ export class SessionManager {
       checkpoints: [],
       pendingFiles: [],
       status: "active",
+      usageVersion: 1,
     };
     // Snapshot the workspace before we start watching.
     await this.snapshots.createBaseline(session);
@@ -159,13 +168,18 @@ export class SessionManager {
       return;
     }
     if (session.status === "active") {
+      const usage = await this.closeTurnUsage(session);
       // Fold the in-progress turn into a final checkpoint so the
       // turn-by-turn history is complete (only when there is a history).
       if (session.checkpoints.length > 0 && session.pendingFiles.length > 0) {
         await this.createCheckpoint(
           session,
           session.currentTurnLabel ?? "Final changes",
+          session.currentTurnSource,
+          usage,
         );
+      } else {
+        this.attachUsage(session, session.currentTurnSource, usage);
       }
       session.status = "ended";
       session.endedAt = Date.now();
@@ -229,6 +243,7 @@ export class SessionManager {
     session: AgentSession,
     label: string,
     source: AgentMessageSource | undefined = session.currentTurnSource,
+    usage?: TurnUsage,
   ): Promise<Checkpoint | undefined> {
     const prevIndex = session.checkpoints.length - 1;
     const maxBytes = getMaxSnapshotBytes();
@@ -270,6 +285,7 @@ export class SessionManager {
 
     session.pendingFiles = [];
     if (files.length === 0) {
+      this.attachUsage(session, source, usage);
       await this.persist();
       return undefined;
     }
@@ -279,6 +295,7 @@ export class SessionManager {
       ...(source ? { source } : {}),
       createdAt: Date.now(),
       files,
+      ...(usage ? { usage } : {}),
     };
     session.checkpoints.push(checkpoint);
     await this.persist();
@@ -314,12 +331,158 @@ export class SessionManager {
       session.currentTurnLabel ??
       (session.checkpoints.length === 0 ? "Changes before first message" : "Turn");
     const previousSource = session.currentTurnSource;
+    // The previous turn is complete in its transcript now: count what it
+    // consumed, whether or not it changed any files.
+    const usage = await this.closeTurnUsage(session);
     if (session.pendingFiles.length > 0) {
-      await this.createCheckpoint(session, previousLabel, previousSource);
+      await this.createCheckpoint(session, previousLabel, previousSource, usage);
+    } else {
+      this.attachUsage(session, previousSource, usage);
     }
     session.currentTurnLabel = newLabel;
     session.currentTurnSource = newSource;
+    session.currentTurnCounted = false;
     await this.persist();
+  }
+
+  // ---- Token usage ---------------------------------------------------------
+
+  /**
+   * Add what the in-progress turn consumed to the session's totals, once.
+   * Returns that usage so the turn's checkpoint can store it. A turn whose
+   * transcript cannot be read is not counted, and the session is flagged so
+   * its totals are shown as incomplete rather than silently too low.
+   */
+  private async closeTurnUsage(
+    session: AgentSession,
+  ): Promise<TurnUsage | undefined> {
+    const source = session.currentTurnSource;
+    if (!source || session.currentTurnCounted) {
+      return undefined;
+    }
+    // Set before reading: a second close while the read is running must not
+    // count the turn again.
+    session.currentTurnCounted = true;
+    const trace = await this.traces.get(source, true, session.currentTurnLabel);
+    const usage = trace?.usage;
+    if (usage) {
+      addTurnUsage((session.usage ??= {}), source.agent, usage);
+    } else if (!trace) {
+      session.usagePartial = true;
+    }
+    return usage;
+  }
+
+  /**
+   * A closed turn that produced no checkpoint of its own may still have one
+   * from earlier (made by hand mid-turn): show the turn's usage there.
+   */
+  private attachUsage(
+    session: AgentSession,
+    source: AgentMessageSource | undefined,
+    usage: TurnUsage | undefined,
+  ): void {
+    if (!source || !usage) {
+      return;
+    }
+    const last = session.checkpoints[session.checkpoints.length - 1];
+    if (last?.source && sameTurn(last.source, source) && !last.usage) {
+      last.usage = usage;
+    }
+  }
+
+  /**
+   * Usage to display for a session: the closed turns' totals per agent plus,
+   * while a turn is running, what it has consumed so far.
+   */
+  async usageOf(session: AgentSession): Promise<{
+    totals: SessionUsage;
+    /** The in-progress turn's usage so far, already included in `totals`. */
+    current?: TurnUsage;
+    /** Some turns are missing from `totals`. */
+    partial: boolean;
+  }> {
+    const totals = cloneSessionUsage(session.usage);
+    let partial = session.usagePartial === true;
+    let current: TurnUsage | undefined;
+    const source = session.currentTurnSource;
+    if (session.status === "active" && source && !session.currentTurnCounted) {
+      const trace = await this.traces.get(source, false, session.currentTurnLabel);
+      current = trace?.usage;
+      if (current) {
+        addTurnUsage(totals, source.agent, current);
+        partial ||= current.partial === true;
+      }
+    }
+    return { totals, ...(current ? { current } : {}), partial };
+  }
+
+  /**
+   * A transcript got new lines. Steps that change no files (and the answer
+   * itself) fire no change event, so while it is the in-progress turn's
+   * transcript, refresh the views at a bounded rate to keep usage current.
+   */
+  transcriptGrew(transcriptPath: string): void {
+    const session = this.getActiveSession();
+    if (
+      this.liveUsageTimer ||
+      session?.currentTurnSource?.transcriptPath !== transcriptPath
+    ) {
+      return;
+    }
+    this.liveUsageTimer = setTimeout(() => {
+      this.liveUsageTimer = undefined;
+      this._onDidChange.fire();
+    }, LIVE_USAGE_REFRESH_MS);
+  }
+
+  /**
+   * Sessions recorded before usage was tracked: fill in each turn's usage
+   * from its transcript where that still exists. Their totals stay flagged
+   * as incomplete, because turns that changed no files were never recorded
+   * and agents delete old transcripts. Returns how many turns were filled.
+   */
+  async backfillUsage(): Promise<{ filled: number; unreadable: number }> {
+    let filled = 0;
+    let unreadable = 0;
+    let touched = false;
+    for (const session of [...this.sessions]) {
+      if (session.usageVersion) {
+        continue;
+      }
+      touched = true;
+      // One turn can have several checkpoints (made by hand mid-turn); its
+      // usage belongs on the last of them.
+      const lastOfTurn = new Map<string, Checkpoint>();
+      for (const checkpoint of session.checkpoints) {
+        if (checkpoint.source) {
+          lastOfTurn.set(turnKey(checkpoint.source), checkpoint);
+        }
+      }
+      const totals: SessionUsage = {};
+      for (const checkpoint of lastOfTurn.values()) {
+        const source = checkpoint.source!;
+        if (!checkpoint.usage) {
+          const trace = await this.traces.get(source, true, checkpoint.label);
+          if (trace?.usage) {
+            checkpoint.usage = trace.usage;
+            filled++;
+          } else {
+            unreadable++;
+          }
+        }
+        if (checkpoint.usage) {
+          addTurnUsage(totals, source.agent, checkpoint.usage);
+        }
+      }
+      session.usage = totals;
+      session.usagePartial = true;
+      session.usageVersion = 1;
+    }
+    if (touched) {
+      await this.persist();
+    }
+    return { filled, unreadable };
   }
 
   /**
@@ -653,6 +816,13 @@ export class SessionManager {
         );
       }
     }
+    if (session.status === "active") {
+      this.attachUsage(
+        session,
+        session.currentTurnSource,
+        await this.closeTurnUsage(session),
+      );
+    }
     session.status = "reverted";
     session.pendingFiles = [];
     if (this.activeSessionId === session.id) {
@@ -671,6 +841,13 @@ export class SessionManager {
     if (!session) {
       return;
     }
+    if (session.status === "active") {
+      this.attachUsage(
+        session,
+        session.currentTurnSource,
+        await this.closeTurnUsage(session),
+      );
+    }
     session.status = "accepted";
     if (!session.endedAt) {
       session.endedAt = Date.now();
@@ -687,6 +864,10 @@ export class SessionManager {
 
   dispose(): void {
     this.stopWatching();
+    if (this.liveUsageTimer) {
+      clearTimeout(this.liveUsageTimer);
+      this.liveUsageTimer = undefined;
+    }
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = undefined;
@@ -695,4 +876,13 @@ export class SessionManager {
     }
     this._onDidChange.dispose();
   }
+}
+
+/** Identity of the turn a message started. */
+function turnKey(source: AgentMessageSource): string {
+  return `${source.transcriptPath}:${source.lineNumber}`;
+}
+
+function sameTurn(a: AgentMessageSource, b: AgentMessageSource): boolean {
+  return turnKey(a) === turnKey(b);
 }

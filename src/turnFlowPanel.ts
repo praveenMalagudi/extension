@@ -19,6 +19,7 @@ import {
   CheckpointFile,
   TurnStep,
 } from "./types";
+import { AGENT_NAME, usageBreakdown, usageSummary } from "./usage";
 import { isIgnored, toAbsolutePath } from "./utils";
 
 const LIVE_POLL_MS = 1500;
@@ -80,6 +81,10 @@ interface FlowModel {
   read: FlowFile[];
   /** Workspace paths the agent wrote that tracking ignores. */
   ignored: string[];
+  /** "Claude Code usage: 1.2M in · 8.4k out", when the turn's usage is known. */
+  usage?: string;
+  /** The full breakdown, one fact per line. */
+  usageDetail?: string;
 }
 
 /**
@@ -447,6 +452,8 @@ export class TurnFlowPanel {
 
     const label = checkpoint?.label ?? session.currentTurnLabel ?? "Current turn";
     const live = !closed && session.status === "active";
+    // The stored copy outlives the transcript; a running turn has only the trace.
+    const usage = checkpoint?.usage ?? trace?.usage;
     return {
       key: `${session.id}:${checkpoint?.id ?? "pending"}`,
       sessionTitle: session.title,
@@ -472,6 +479,14 @@ export class TurnFlowPanel {
       changed,
       read,
       ignored: [...ignored],
+      ...(usage && source
+        ? {
+            usage:
+              `${AGENT_NAME[source.agent]} usage${live ? " so far" : ""}: ` +
+              `${usage.partial ? "≥ " : ""}${usageSummary(usage)}`,
+            usageDetail: usageBreakdown(usage).join("\n"),
+          }
+        : {}),
     };
   }
 
