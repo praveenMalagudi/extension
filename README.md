@@ -34,6 +34,10 @@ the agent's own summary.
   commands (with failures), subagents and their own steps — ending in the files
   that changed, with an animated replay. Each turn also gets an **Agent steps**
   list in the sidebar.
+- **File map**: the files a turn changed and the imports between them, with
+  the files that import a changed file (but were not changed) dimmed. Flags
+  imports added in the turn and files that still import a file the turn
+  deleted. TypeScript/JavaScript and Python.
 - **Unattributed change warnings**: files a turn changed that no agent edit
   wrote (a shell command, formatter, build step, another tool, or you) are
   flagged in the sidebar and in Turn Flow.
@@ -103,6 +107,31 @@ file it wrote (as that turn's diff) or read. A file the turn changed without
 a matching agent edit is marked **no agent edit**.
 
 <img src="docs/images/agent-steps.png" width="450" alt="The Agent Changes sidebar: a turn's changed files, a 'no agent edit' warning on package.json, and the turn's agent steps">
+
+### File map
+
+Switch Turn Flow to **File map** to see how the turn's changes connect:
+
+- Every file the turn changed, with the imports between them. Arrows point
+  from the importing file to the file it imports.
+- Dimmed, dashed boxes are files that import a changed file but were not
+  changed in the turn: the places a change can break without showing up in
+  the diff.
+- Green arrows are imports added in this turn. Red dashed arrows are files
+  that still import a file the turn deleted, and a warning lists them.
+- Click a changed file for its diff, any other file to open it. Hover a file
+  to highlight its imports. Large maps are grouped by folder; click a folder
+  to expand it.
+
+Imports are read from the text of TypeScript, JavaScript (including Vue,
+Svelte and Astro) and Python files, as they were at the end of the turn,
+from the same stored copies the turn diffs use. Relative imports, `index`
+files, `.js` written for `.ts` files and path aliases in the root
+`tsconfig.json` or `jsconfig.json` are followed; packages, aliases in other
+config files, AMD `define()` modules and import paths built at runtime are
+not. The map lists changed files in other languages and anything it could
+not read. A session's map is unavailable once the session is accepted,
+because accepting deletes its stored copies.
 
 Turn Flow needs the turn's transcript, so it shows steps for Claude Code and
 Codex turns only; manual checkpoints show their changed files. Nothing is

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { ClaudeWatcher } from "./claudeWatcher";
 import { CodexWatcher } from "./codexWatcher";
 import { AgentDecorationProvider } from "./decorations";
+import { FileMaps } from "./fileMap";
 import { FileState, SessionManager } from "./sessionManager";
 import { SnapshotManager } from "./snapshotManager";
 import { AgentTreeProvider, TreeNode } from "./treeProvider";
@@ -16,6 +17,7 @@ const EMPTY_SCHEME = "agentguard-empty";
 export function activate(context: vscode.ExtensionContext): void {
   const snapshots = new SnapshotManager(context);
   const traces = new TurnTraces();
+  const maps = new FileMaps(snapshots);
   const sessions = new SessionManager(context, snapshots, traces);
   const tree = new AgentTreeProvider(sessions, traces);
   const statusBar = createStatusBar(sessions);
@@ -81,7 +83,14 @@ export function activate(context: vscode.ExtensionContext): void {
   register("agentChangeGuard.showTurnFlow", async (node?: unknown) => {
     const ref = turnRefFromNode(node) ?? (await pickTurn(sessions));
     if (ref) {
-      TurnFlowPanel.show(context.extensionUri, sessions, traces, flowActions, ref);
+      TurnFlowPanel.show(
+        context.extensionUri,
+        sessions,
+        traces,
+        maps,
+        flowActions,
+        ref,
+      );
     }
   });
 

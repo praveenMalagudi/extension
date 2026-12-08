@@ -335,6 +335,15 @@ summary:focus-visible {
   color: var(--muted);
 }
 
+.banner.error {
+  border-left-color: var(--error);
+}
+
+.banner.error > .icon {
+  color: var(--error);
+  margin-top: 2px;
+}
+
 .banner-text {
   margin-top: 2px;
 }
@@ -785,6 +794,308 @@ summary:focus-visible {
 
 .file.pulse-write {
   animation: pulse-write 0.9s ease-out;
+}
+
+/* ---- View tabs ---------------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  padding: 6px 12px 5px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--fg);
+}
+
+.tab[aria-selected="true"] {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+
+/* ---- File map ----------------------------------------------------------------- */
+
+.map-view {
+  --edge: color-mix(in srgb, var(--fg) 40%, transparent);
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.map-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  color: var(--muted);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  flex: none;
+  display: inline-block;
+}
+
+.swatch-changed,
+.swatch-dependent {
+  width: 16px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.swatch-changed {
+  border-left: 3px solid var(--modified);
+}
+
+.swatch-dependent {
+  border-style: dashed;
+  background: transparent;
+}
+
+.swatch-import,
+.swatch-added,
+.swatch-broken {
+  width: 22px;
+  height: 0;
+  border-top: 2px solid var(--edge);
+}
+
+.swatch-added {
+  border-top-color: var(--added);
+}
+
+.swatch-broken {
+  border-top: 2px dashed var(--deleted);
+}
+
+.map-scroll {
+  overflow: auto;
+  max-height: max(320px, calc(100vh - 120px));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+}
+
+.map-canvas {
+  position: relative;
+}
+
+.map-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.edge .line {
+  fill: none;
+  stroke: var(--edge);
+  stroke-width: 1.4;
+  transition: opacity 0.2s ease, stroke-width 0.2s ease;
+}
+
+.edge .head {
+  fill: var(--edge);
+  transition: opacity 0.2s ease;
+}
+
+.edge-added .line {
+  stroke: var(--added);
+}
+
+.edge-added .head {
+  fill: var(--added);
+}
+
+.edge-broken .line {
+  stroke: var(--deleted);
+  stroke-dasharray: 5 4;
+}
+
+.edge-broken .head {
+  fill: var(--deleted);
+}
+
+.map-canvas.focusing .edge:not(.hl) {
+  opacity: 0.12;
+}
+
+.edge.hl .line {
+  stroke-width: 2.4;
+}
+
+.edge-import.hl .line {
+  stroke: var(--accent);
+}
+
+.edge-import.hl .head {
+  fill: var(--accent);
+}
+
+.map-node {
+  --status: var(--border);
+  position: absolute;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 6px;
+  padding: 3px 10px 3px 6px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--status);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+  text-align: left;
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.map-node .letter {
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.map-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.map-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85em;
+  direction: rtl;
+  text-align: left;
+}
+
+.map-node.status-created { --status: var(--added); }
+.map-node.status-modified { --status: var(--modified); }
+.map-node.status-deleted { --status: var(--deleted); }
+
+.map-node.status-deleted .map-name {
+  text-decoration: line-through;
+}
+
+/* Files that use a changed file but were not changed: dimmed. */
+.map-node.role-dependent {
+  border-style: dashed;
+  border-left-width: 1px;
+  background: var(--card);
+  color: var(--muted);
+}
+
+.map-node.role-dependent .map-dir {
+  opacity: 0.8;
+}
+
+/* A folder of changed files: statuses are mixed, so a neutral accent. */
+.map-node.group.role-changed {
+  --status: var(--muted);
+}
+
+.map-node.no-letter {
+  grid-template-columns: minmax(0, 1fr);
+  padding-left: 10px;
+}
+
+.map-dir.group-note {
+  direction: ltr;
+}
+
+.group-count {
+  width: auto;
+  min-width: 1.6em;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.85em;
+}
+
+.map-node:hover,
+.map-node.hl {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.map-node.status-created.hl,
+.map-node.status-modified.hl,
+.map-node.status-deleted.hl,
+.map-node.status-created:hover,
+.map-node.status-modified:hover,
+.map-node.status-deleted:hover {
+  border-left-color: var(--status);
+}
+
+.map-canvas.focusing .map-node:not(.hl) {
+  opacity: 0.3;
+}
+
+.map-unlinked h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 6px;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.map-notes {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.map-notes li + li {
+  margin-top: 2px;
+}
+
+.map-notes .warn-note {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  gap: 6px;
+  color: var(--fg);
+}
+
+.map-notes .warn-note > .icon {
+  color: var(--warn);
+  margin-top: 1px;
 }
 
 /* ---- Animations --------------------------------------------------------------- */

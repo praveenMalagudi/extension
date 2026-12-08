@@ -47,6 +47,14 @@ export class SnapshotManager {
     return vscode.Uri.file(this.baselinePath(sessionId, relPath));
   }
 
+  /**
+   * True while the session's stored copies exist. Accepting a session
+   * deletes them, after which no earlier state can be read.
+   */
+  hasSessionData(sessionId: string): boolean {
+    return fs.existsSync(this.sessionDir(sessionId));
+  }
+
   /** True if a baseline copy exists for this file (i.e. it existed at start). */
   hasBaseline(sessionId: string, relPath: string): boolean {
     return fs.existsSync(this.baselinePath(sessionId, relPath));

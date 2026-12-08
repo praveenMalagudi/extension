@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import * as fsp from "fs/promises";
 import * as vscode from "vscode";
+import { FileMap, FileMaps } from "./fileMap";
 import { SessionManager } from "./sessionManager";
 import { TreeNode } from "./treeProvider";
 import {
@@ -106,12 +107,17 @@ export class TurnFlowPanel {
   private refreshTimer: NodeJS.Timeout | undefined;
   private refreshSeq = 0;
   private model: FlowModel | undefined;
+  /** The file map last sent to the webview, and the turn it belongs to. */
+  private map: { key: string; map: FileMap } | undefined;
+  private mapRun: Promise<void> | undefined;
+  private mapAgain = false;
   private disposed = false;
 
   static show(
     extensionUri: vscode.Uri,
     sessions: SessionManager,
     traces: TurnTraces,
+    maps: FileMaps,
     actions: TurnFlowActions,
     ref: TurnRef,
   ): void {
@@ -135,6 +141,7 @@ export class TurnFlowPanel {
       extensionUri,
       sessions,
       traces,
+      maps,
       actions,
       ref,
     );
@@ -145,6 +152,7 @@ export class TurnFlowPanel {
     private readonly extensionUri: vscode.Uri,
     private readonly sessions: SessionManager,
     private readonly traces: TurnTraces,
+    private readonly maps: FileMaps,
     private readonly actions: TurnFlowActions,
     ref: TurnRef,
   ) {
@@ -180,6 +188,9 @@ export class TurnFlowPanel {
         return;
       case "openFile":
         void this.openFile(String(msg.path));
+        return;
+      case "map":
+        this.requestMap();
         return;
       case "openSource": {
         const source = this.resolve()?.source;
@@ -269,6 +280,11 @@ export class TurnFlowPanel {
     walkSteps(model.steps, (step) => {
       found ??= step.files.find((f) => f.path === filePath);
     });
+    // Files the file map shows for this turn (those that import a changed file).
+    if (!found && this.map?.key === model.key) {
+      const node = this.map.map.nodes.find((n) => n.path === filePath);
+      found = node && { path: node.path, inWorkspace: true };
+    }
     return found;
   }
 
@@ -277,6 +293,56 @@ export class TurnFlowPanel {
     return this.panel.viewColumn === vscode.ViewColumn.One
       ? vscode.ViewColumn.Two
       : vscode.ViewColumn.One;
+  }
+
+  // ---- File map ------------------------------------------------------------
+
+  /**
+   * Build the shown turn's file map and send it. The webview asks when the
+   * map is on screen; for a running turn it asks again after each update,
+   * so requests that arrive mid-build are folded into one more build.
+   */
+  private requestMap(): void {
+    if (this.mapRun) {
+      this.mapAgain = true;
+      return;
+    }
+    this.mapRun = (async () => {
+      do {
+        this.mapAgain = false;
+        await this.sendMap();
+      } while (this.mapAgain && !this.disposed);
+    })().finally(() => {
+      this.mapRun = undefined;
+    });
+  }
+
+  private async sendMap(): Promise<void> {
+    const resolved = this.resolve();
+    if (!resolved) {
+      // Always answer: the webview waits for a reply before asking again.
+      void this.panel.webview.postMessage({ type: "map", key: "" });
+      return;
+    }
+    const { session, checkpoint, index } = resolved;
+    const key = turnKey(session.id, checkpoint?.id);
+    const files = checkpoint ? checkpoint.files : session.pendingFiles;
+    let message: { type: "map"; key: string; map?: FileMap; error?: string };
+    try {
+      const map = await this.maps.build(
+        session,
+        checkpoint ? index : undefined,
+        files.map((f) => ({ path: f.path, status: f.status })),
+      );
+      this.map = { key, map };
+      message = { type: "map", key, map };
+    } catch (err) {
+      console.error("Agent Change Guard: could not build the file map", err);
+      message = { type: "map", key, error: (err as Error)?.message ?? String(err) };
+    }
+    if (!this.disposed) {
+      void this.panel.webview.postMessage(message);
+    }
   }
 
   // ---- Refresh -------------------------------------------------------------
@@ -455,7 +521,7 @@ export class TurnFlowPanel {
     // The stored copy outlives the transcript; a running turn has only the trace.
     const usage = checkpoint?.usage ?? trace?.usage;
     return {
-      key: `${session.id}:${checkpoint?.id ?? "pending"}`,
+      key: turnKey(session.id, checkpoint?.id),
       sessionTitle: session.title,
       agent: source?.agent ?? session.agent,
       position: closed
@@ -534,6 +600,11 @@ function lastIndex(session: AgentSession): number {
   const hasPending =
     session.status === "active" || session.pendingFiles.length > 0;
   return session.checkpoints.length - (hasPending ? 0 : 1);
+}
+
+/** Identity of a turn in the webview: a checkpoint, or the in-progress turn. */
+function turnKey(sessionId: string, checkpointId: string | undefined): string {
+  return `${sessionId}:${checkpointId ?? "pending"}`;
 }
 
 function sameSource(a: AgentMessageSource, b: AgentMessageSource): boolean {

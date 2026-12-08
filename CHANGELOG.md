@@ -2,6 +2,21 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
+## [0.2.8] — 2026-12-08
+
+### Added
+
+- **File map** in Turn Flow: a second view of a turn showing the files it
+  changed and the imports between them, plus the files that import a changed
+  file without being changed (dimmed). Imports added in the turn are green;
+  files that still import a file the turn deleted are red, with a warning.
+  Click a changed file for its diff. Large maps are grouped by folder.
+- Imports are read from TypeScript, JavaScript (including Vue, Svelte and
+  Astro) and Python, as of the end of the turn, from the stored copies the
+  turn diffs use, so an old turn is mapped as it was. Relative imports,
+  `index` files and root `tsconfig.json` / `jsconfig.json` path aliases are
+  followed; packages are not.
+
 ## [0.2.7] — 2026-12-04
 
 ### Added
