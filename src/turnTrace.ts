@@ -2,7 +2,10 @@ import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as path from "path";
 import * as readline from "readline";
-import { extractUserPrompt as extractClaudePrompt } from "./claudeWatcher";
+import {
+  extractUserPrompt as extractClaudePrompt,
+  isInterruptNotice,
+} from "./claudeWatcher";
 import {
   extractUserPrompt as extractCodexPrompt,
   mightBeUserPrompt as mightBeCodexPrompt,
@@ -222,6 +225,8 @@ async function readTurnFrom(
     endedAt: parser.lastTimestamp ?? startedAt,
     steps: parser.steps,
     truncated,
+    ...(parser.complete ? { complete: true } : {}),
+    ...(parser.interrupted ? { interrupted: true } : {}),
     ...(usage ? { usage } : {}),
   };
 }
@@ -293,6 +298,10 @@ export function unexplainedChanges(
 interface TraceParser {
   readonly steps: TurnStep[];
   readonly lastTimestamp: number | undefined;
+  /** The agent finished the turn, when the transcript says so. */
+  readonly complete?: boolean;
+  /** The user stopped the turn before the agent finished. */
+  readonly interrupted?: boolean;
   consume(line: string): void;
   /**
    * See a line from before the turn. Only for agents whose transcript
@@ -319,6 +328,22 @@ interface TraceParser {
 class ClaudeParser implements TraceParser {
   readonly steps: TurnStep[] = [];
   lastTimestamp: number | undefined;
+  /** The stop_reason of the last response in the turn (null while it streams). */
+  private stopReason: unknown;
+  /** The user interrupted the turn (Esc, or declined a tool). */
+  interrupted = false;
+
+  /**
+   * A response that stops to call a tool is followed by more work; any other
+   * stop reason ("end_turn", an error notice) is the end of the turn, and so
+   * is an interruption.
+   */
+  get complete(): boolean {
+    return (
+      this.interrupted ||
+      (typeof this.stopReason === "string" && this.stopReason !== "tool_use")
+    );
+  }
   private readonly byId = new Map<string, TurnStep>();
   private readonly subagents: { step: TurnStep; agentId: string }[] = [];
 
@@ -358,7 +383,8 @@ class ClaudeParser implements TraceParser {
     if (
       !line.includes('"tool_use"') &&
       !line.includes('"tool_result"') &&
-      !line.includes('"assistant"')
+      !line.includes('"assistant"') &&
+      !line.includes("[Request interrupted by user")
     ) {
       return;
     }
@@ -369,7 +395,11 @@ class ClaudeParser implements TraceParser {
     }
     const timestamp = parseTime(entry.timestamp);
     if (entry.type === "assistant") {
+      this.interrupted = false; // The agent went on after all.
       this.lastTimestamp = timestamp ?? this.lastTimestamp;
+      if (this.depth === 0 && "stop_reason" in entry.message) {
+        this.stopReason = entry.message.stop_reason;
+      }
       // "<synthetic>" entries are messages Claude Code wrote itself (such as
       // an API error notice): no request was made for them.
       const responseId = str(entry.message.id) ?? str(entry.uuid);
@@ -391,6 +421,14 @@ class ClaudeParser implements TraceParser {
       return;
     }
     if (entry.type !== "user") {
+      return;
+    }
+    if (
+      this.depth === 0 &&
+      content.some((b: any) => b?.type === "text" && typeof b.text === "string" && isInterruptNotice(b.text.trim()))
+    ) {
+      this.interrupted = true;
+      this.lastTimestamp = timestamp ?? this.lastTimestamp;
       return;
     }
     const results = content.filter((b: any) => b?.type === "tool_result");
@@ -572,6 +610,10 @@ function claudeToolStep(block: any, timestamp: number | undefined): TurnStep {
 class CodexParser implements TraceParser {
   readonly steps: TurnStep[] = [];
   lastTimestamp: number | undefined;
+  /** The turn's task_complete (or turn_aborted) event has been seen. */
+  complete = false;
+  /** The turn ended with turn_aborted: the user stopped it. */
+  interrupted = false;
   private readonly byId = new Map<string, TurnStep>();
   /** Latest running total seen, before or during the turn. */
   private runningTotal: CodexTokens | undefined;
@@ -636,6 +678,30 @@ class CodexParser implements TraceParser {
   }
 
   consume(line: string): void {
+    // Codex brackets each task with task_started and task_complete events;
+    // a turn the user stopped ends with turn_aborted instead.
+    if (
+      line.includes('"task_complete"') ||
+      line.includes('"task_started"') ||
+      line.includes('"turn_aborted"')
+    ) {
+      const marker = parseJson(line);
+      if (marker?.type === "event_msg") {
+        const kind = marker.payload?.type;
+        if (kind === "task_complete" || kind === "turn_aborted") {
+          this.complete = true;
+          this.interrupted = kind === "turn_aborted";
+          this.lastTimestamp = parseTime(marker.timestamp) ?? this.lastTimestamp;
+          return;
+        }
+        if (kind === "task_started") {
+          // The agent went on to another task.
+          this.complete = false;
+          this.interrupted = false;
+          return;
+        }
+      }
+    }
     if (
       (line.includes('"token_count"') || line.includes('"turn_context"')) &&
       this.consumeUsage(parseJson(line))

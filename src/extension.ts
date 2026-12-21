@@ -1,7 +1,12 @@
+import * as path from "path";
 import * as vscode from "vscode";
+import { ChangeFlows } from "./changeFlow";
+import { ChangeFlowActions, ChangeFlowPanel } from "./changeFlowPanel";
 import { ClaudeWatcher } from "./claudeWatcher";
 import { CodexWatcher } from "./codexWatcher";
+import { CodeAnalysis } from "./codeAnalysis";
 import { AgentDecorationProvider } from "./decorations";
+import { DependencyIndex } from "./dependencyIndex";
 import { FileMaps } from "./fileMap";
 import { FileState, SessionManager } from "./sessionManager";
 import { SnapshotManager } from "./snapshotManager";
@@ -18,16 +23,37 @@ export function activate(context: vscode.ExtensionContext): void {
   const snapshots = new SnapshotManager(context);
   const traces = new TurnTraces();
   const maps = new FileMaps(snapshots);
+  // Change Flow: the TypeScript analyzer is its own bundle, loaded on first use,
+  // and the dependency index is built on first use and kept current after that.
+  const storage = context.storageUri ?? context.globalStorageUri;
+  const code = new CodeAnalysis(
+    path.join(context.extensionUri.fsPath, "out", "analyzer.js"),
+  );
+  const dependencyIndex = new DependencyIndex(
+    path.join(storage.fsPath, "index", "imports.json"),
+    code,
+  );
+  const changeFlows = new ChangeFlows(snapshots, dependencyIndex, code);
   const sessions = new SessionManager(context, snapshots, traces);
   const tree = new AgentTreeProvider(sessions, traces);
   const statusBar = createStatusBar(sessions);
   const flowActions: TurnFlowActions = {
     openDiff: (node, column) => openDiff(sessions, snapshots, node, column),
     openSource: (source) => openSourceMessage(source),
+    openChangeFlow: (ref) => openChangeFlow(ref),
   };
+  const changeFlowActions: ChangeFlowActions = {
+    openDiff: (node, column) => openDiff(sessions, snapshots, node, column),
+    openTurnFlow: (ref) => openTurnFlow(ref),
+  };
+  const openTurnFlow = (ref: TurnRef) =>
+    TurnFlowPanel.show(context.extensionUri, sessions, traces, maps, flowActions, ref);
+  const openChangeFlow = (ref: TurnRef) =>
+    ChangeFlowPanel.show(context.extensionUri, sessions, changeFlows, changeFlowActions, ref);
 
   context.subscriptions.push(
     sessions,
+    dependencyIndex,
     statusBar,
     new AgentDecorationProvider(sessions),
     new ClaudeWatcher(sessions),
@@ -83,14 +109,14 @@ export function activate(context: vscode.ExtensionContext): void {
   register("agentChangeGuard.showTurnFlow", async (node?: unknown) => {
     const ref = turnRefFromNode(node) ?? (await pickTurn(sessions));
     if (ref) {
-      TurnFlowPanel.show(
-        context.extensionUri,
-        sessions,
-        traces,
-        maps,
-        flowActions,
-        ref,
-      );
+      openTurnFlow(ref);
+    }
+  });
+
+  register("agentChangeGuard.showChangeFlow", async (node?: unknown) => {
+    const ref = turnRefFromNode(node) ?? (await pickTurn(sessions));
+    if (ref) {
+      openChangeFlow(ref);
     }
   });
 

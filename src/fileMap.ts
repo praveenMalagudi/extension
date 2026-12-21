@@ -76,7 +76,7 @@ export interface FileMap {
 }
 
 /** Where a file's content at some point of the session can be read. */
-type ContentState =
+export type ContentState =
   | { kind: "blob"; hash: string }
   | { kind: "baseline" }
   | { kind: "workspace" }
@@ -91,6 +91,108 @@ type Parsed =
 const ABSENT: ContentState = { kind: "absent" };
 const BASELINE: ContentState = { kind: "baseline" };
 const WORKSPACE: ContentState = { kind: "workspace" };
+
+/**
+ * Where each file's content stood at the start and at the end of a turn, from
+ * the same stored copies the turn's diffs use (checkpoint blobs and the
+ * session baseline). The in-progress turn's changed files are read from disk.
+ * Shared by the File map and Change Flow.
+ */
+export interface TurnStates {
+  closed: boolean;
+  /** The last stored state of every path before this turn. */
+  before: Map<string, CheckpointFile>;
+  /** The turn's own checkpoint files; undefined for the in-progress turn. */
+  turnFiles: Map<string, CheckpointFile> | undefined;
+  /** Changed files that are read from disk (the in-progress turn). */
+  onDisk: Set<string>;
+  diskStats: Map<string, fs.Stats | undefined>;
+  stateBefore(p: string): ContentState;
+  stateAfter(p: string): ContentState;
+  existsAfter(p: string): boolean;
+}
+
+export async function turnStates(
+  session: AgentSession,
+  checkpointIndex: number | undefined,
+  changed: { path: string; status: ChangeStatus }[],
+  baseline: Set<string>,
+): Promise<TurnStates> {
+  const closed = checkpointIndex !== undefined;
+  const prevIndex = closed ? checkpointIndex - 1 : session.checkpoints.length - 1;
+  const before = new Map<string, CheckpointFile>();
+  for (let i = 0; i <= prevIndex; i++) {
+    for (const f of session.checkpoints[i].files) {
+      before.set(f.path, f);
+    }
+  }
+  const turnFiles = closed
+    ? new Map(session.checkpoints[checkpointIndex].files.map((f) => [f.path, f]))
+    : undefined;
+  const onDisk = closed ? new Set<string>() : new Set(changed.map((f) => f.path));
+
+  const stateBefore = (p: string): ContentState => {
+    const f = before.get(p);
+    return f ? checkpointState(f) : baseline.has(p) ? BASELINE : ABSENT;
+  };
+  const stateAfter = (p: string): ContentState => {
+    const f = turnFiles?.get(p);
+    if (f) {
+      return checkpointState(f);
+    }
+    return onDisk.has(p) ? WORKSPACE : stateBefore(p);
+  };
+
+  const diskStats = new Map<string, fs.Stats | undefined>();
+  await Promise.all(
+    [...onDisk].map(async (p) => {
+      const abs = toAbsolutePath(p);
+      diskStats.set(p, abs ? await fsp.stat(abs).catch(() => undefined) : undefined);
+    }),
+  );
+  const existsAfter = (p: string): boolean => {
+    const s = stateAfter(p);
+    return s.kind === "workspace"
+      ? diskStats.get(p)?.isFile() === true
+      : s.kind !== "absent";
+  };
+  return { closed, before, turnFiles, onDisk, diskStats, stateBefore, stateAfter, existsAfter };
+}
+
+/**
+ * The text of a file in a given state, or undefined when it is absent,
+ * unreadable, too large or binary.
+ */
+export async function readContent(
+  snapshots: SnapshotManager,
+  sessionId: string,
+  relPath: string,
+  state: ContentState,
+  stat: fs.Stats | undefined,
+): Promise<string | undefined> {
+  let data: Buffer | undefined;
+  switch (state.kind) {
+    case "blob":
+      data = await snapshots.readBlob(sessionId, state.hash);
+      break;
+    case "baseline":
+      data = await snapshots.readBaseline(sessionId, relPath);
+      break;
+    case "workspace": {
+      const abs = toAbsolutePath(relPath);
+      if (abs && (!stat || stat.size <= MAX_PARSE_BYTES)) {
+        data = await fsp.readFile(abs).catch(() => undefined);
+      }
+      break;
+    }
+    default:
+      return undefined;
+  }
+  if (!data || data.length > MAX_PARSE_BYTES || looksBinary(data)) {
+    return undefined;
+  }
+  return data.toString("utf8");
+}
 
 /**
  * Builds a turn's file map: the files it changed, the imports between them,
@@ -147,50 +249,9 @@ export class FileMaps {
     checkpointIndex: number | undefined,
     changed: { path: string; status: ChangeStatus }[],
   ): Promise<FileMap> {
-    const closed = checkpointIndex !== undefined;
     const baseline = await this.baselineFiles(session.id);
-
-    // The last stored state of every path before this turn.
-    const prevIndex = closed
-      ? checkpointIndex - 1
-      : session.checkpoints.length - 1;
-    const before = new Map<string, CheckpointFile>();
-    for (let i = 0; i <= prevIndex; i++) {
-      for (const f of session.checkpoints[i].files) {
-        before.set(f.path, f);
-      }
-    }
-    const turnFiles = closed
-      ? new Map(session.checkpoints[checkpointIndex].files.map((f) => [f.path, f]))
-      : undefined;
-    const onDisk = closed ? new Set<string>() : new Set(changed.map((f) => f.path));
-
-    const stateBefore = (p: string): ContentState => {
-      const f = before.get(p);
-      return f ? checkpointState(f) : baseline.has(p) ? BASELINE : ABSENT;
-    };
-    const stateAfter = (p: string): ContentState => {
-      const f = turnFiles?.get(p);
-      if (f) {
-        return checkpointState(f);
-      }
-      return onDisk.has(p) ? WORKSPACE : stateBefore(p);
-    };
-
-    // The in-progress turn's changed files are read from disk.
-    const diskStats = new Map<string, fs.Stats | undefined>();
-    await Promise.all(
-      [...onDisk].map(async (p) => {
-        const abs = toAbsolutePath(p);
-        diskStats.set(p, abs ? await fsp.stat(abs).catch(() => undefined) : undefined);
-      }),
-    );
-    const existsAfter = (p: string): boolean => {
-      const s = stateAfter(p);
-      return s.kind === "workspace"
-        ? diskStats.get(p)?.isFile() === true
-        : s.kind !== "absent";
-    };
+    const { closed, before, turnFiles, onDisk, diskStats, stateBefore, stateAfter, existsAfter } =
+      await turnStates(session, checkpointIndex, changed, baseline);
 
     const universe = new Set<string>([
       ...baseline,
@@ -392,34 +453,13 @@ export class FileMaps {
     return parsed;
   }
 
-  private async readText(
+  private readText(
     sessionId: string,
     relPath: string,
     state: ContentState,
     stat: fs.Stats | undefined,
   ): Promise<string | undefined> {
-    let data: Buffer | undefined;
-    switch (state.kind) {
-      case "blob":
-        data = await this.snapshots.readBlob(sessionId, state.hash);
-        break;
-      case "baseline":
-        data = await this.snapshots.readBaseline(sessionId, relPath);
-        break;
-      case "workspace": {
-        const abs = toAbsolutePath(relPath);
-        if (abs && (!stat || stat.size <= MAX_PARSE_BYTES)) {
-          data = await fsp.readFile(abs).catch(() => undefined);
-        }
-        break;
-      }
-      default:
-        return undefined;
-    }
-    if (!data || data.length > MAX_PARSE_BYTES || looksBinary(data)) {
-      return undefined;
-    }
-    return data.toString("utf8");
+    return readContent(this.snapshots, sessionId, relPath, state, stat);
   }
 }
 

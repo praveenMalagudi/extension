@@ -2,6 +2,89 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
+## [0.3.0] — 2026-12-21
+
+![Change Flow: open a message's graph, select a file to see what connects to it, filter, go full screen, and move between messages](docs/images/change-flow-demo.gif)
+
+**How to use Change Flow:** open **Agent Changes** in the activity bar, hover
+a message and click its flow icon (or click **View Change Flow** in Turn
+Flow). Select a file to see what changed in it and what connects to it. Press
+**E** for full screen. [Full-quality video (MP4)](docs/images/change-flow-demo.mp4)
+
+### Added
+
+- **Change Flow**: a graph of what one message changed and how it connects to
+  the rest of the code. Open it with **View Change Flow** in Turn Flow, the
+  flow icon on a message in the sidebar, or the command of the same name.
+  - The message's created, modified and deleted files, with lines added and
+    removed, and the functions, classes and methods added, modified or removed
+    in each (found by comparing the parsed declarations before and after, so
+    reformatting is not a change).
+  - Relationships come from the source: import statements the parser read,
+    and uses of imported names that the syntax tree shows. Names a function
+    declares for itself are never counted as uses. Thick arrows mark a file
+    that uses a changed function or class; the details name it.
+  - Direct and indirect dependents (up to three imports away), the files the
+    changed files import, imports added in the message, and files that still
+    import a file the message deleted.
+  - Zoom, pan, fit to screen, search by file or symbol, filters, hover and
+    selection highlighting, a details panel (path, change type, lines,
+    symbols, imports, imported-by, inline diff, open file, open diff), and
+    a menu to move between messages. Each message has its own graph, built
+    from that message's stored before and after copies.
+  - JavaScript and TypeScript (including JSX/TSX and the script parts of Vue,
+    Svelte and Astro files) are read with the TypeScript parser, bundled
+    separately and loaded on first use. Python is read from the text of its
+    statements and labelled as such. If the parser cannot load, the panel says
+    so and shows imports only; no functions or classes are guessed.
+  - A shared import index of the project is built once, saved, and kept
+    current from file events: a changed file is read again, nothing else.
+    A message only reads the files in its own graph. Everything runs locally.
+  - Files that import the changed files are found as the project is now, so
+    an old message can show later edits to its dependents.
+- **Change Flow is readable on large messages.** It opens with only the
+  modified files, grouped by folder, with an "imported by N" count on each;
+  selecting a file shows what connects to it. Fit-to-screen stops at a
+  readable zoom instead of shrinking a big graph to dots. A full-screen toggle
+  (**E**) hides everything but the graph, the filters and legend are
+  collapsed, notes are one click away, and the side panel lists all changes by
+  folder when nothing is selected.
+- **Connected-file focus on the file map.** Hovering or keyboard-focusing a
+  file now follows its whole import chain, not only direct neighbours: blue
+  for what it imports, purple for what imports it, solid for direct links and
+  dotted for links through other files. Unrelated files and arrows dim. The
+  legend explains the colours.
+- **Connected steps in the step flow.** Hovering or focusing a step now also
+  highlights the other steps that touched the same files, and dims the rest.
+  Before, only the file list lit up.
+
+- **Automated tests** (`npm test`) for the transcript parsers, the line diff,
+  the code analyzer, the import index and Change Flow.
+
+### Changed
+
+- The extension package now includes the TypeScript parser (about 3.4 MB) in
+  its own file. It is loaded only when Change Flow is first opened, so the
+  extension still starts as fast as before.
+
+### Fixed
+
+- **A "This session is being continued from a previous conversation…" item
+  in the sidebar.** Claude Code writes that summary when it compacts a long
+  chat; it was treated as a message you sent and started a turn that never
+  finished. It is now ignored.
+- **Interrupting Claude Code created a bogus turn.** Pressing Esc, or
+  declining a tool, records "[Request interrupted by user]"; it was treated as
+  a new message. It now ends the turn it belongs to, which the sidebar shows
+  as "stopped".
+- **The latest turn spun as "in progress" after the agent had finished.** The
+  sidebar now reads the transcript: a finished turn shows ✓ "completed", an
+  interrupted one "stopped", and only a turn still working spins. This works
+  for Claude Code and Codex. For Codex, a stopped turn is recognised by its
+  `turn_aborted` event, which has not yet been confirmed in a real Codex
+  rollout; until then an interrupted Codex turn may keep spinning until your
+  next message.
+
 ## [0.2.8] — 2026-12-08
 
 ### Added

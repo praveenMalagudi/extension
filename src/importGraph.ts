@@ -324,7 +324,7 @@ export function parsePyImports(text: string): PyImport[] {
 }
 
 /** Blank out comments and string contents, keeping line breaks. */
-function stripPython(text: string): string {
+export function stripPython(text: string): string {
   const parts: string[] = [];
   const n = text.length;
   let last = 0;

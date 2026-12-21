@@ -162,6 +162,14 @@ export interface TurnTrace {
   steps: TurnStep[];
   /** True when the turn was too long to read completely. */
   truncated: boolean;
+  /**
+   * True when the transcript shows the agent finished the turn: its last
+   * response did not end in a tool call. Absent when that is not known (a
+   * running turn, or an agent whose transcript does not say).
+   */
+  complete?: boolean;
+  /** The user stopped the turn before the agent finished it (implies complete). */
+  interrupted?: boolean;
   /** Tokens the turn consumed, when the transcript records any. */
   usage?: TurnUsage;
 }

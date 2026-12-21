@@ -1,0 +1,926 @@
+/* Change Flow. Loaded after turnFlow.css, which supplies the color tokens,
+   buttons, banners, letters (A/M/D) and legend swatches used here. */
+
+.app.cf-app {
+  /* turnFlow.css defines --edge only inside the File map. */
+  --edge: color-mix(in srgb, var(--fg) 40%, transparent);
+  max-width: none;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 10px;
+}
+
+.cf-app .head {
+  margin-bottom: 0;
+}
+
+.cf-app .head-top {
+  gap: 8px 14px;
+}
+
+.cf-app .prompt {
+  margin: 0;
+  font-size: 1.05em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cf-select {
+  min-width: 0;
+  max-width: min(46ch, 100%);
+  padding: 3px 6px;
+  color: var(--vscode-dropdown-foreground, var(--fg));
+  background: var(--vscode-dropdown-background, var(--bg));
+  border: 1px solid var(--vscode-dropdown-border, var(--border));
+  border-radius: 2px;
+  font: inherit;
+}
+
+/* ---- Statistics ---------------------------------------------------------------- */
+
+.cf-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cf-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+.cf-chip.c-created { color: var(--added); border-color: currentColor; }
+.cf-chip.c-modified { color: var(--modified); border-color: currentColor; }
+.cf-chip.c-deleted { color: var(--deleted); border-color: currentColor; }
+.cf-chip.c-impact { color: var(--c-edit); border-color: currentColor; }
+.cf-chip.c-lines { font-family: var(--vscode-editor-font-family); }
+
+.cf-banners:empty {
+  display: none;
+}
+
+.cf-banners .banner {
+  margin-bottom: 4px;
+}
+
+/* ---- Toolbar -------------------------------------------------------------------- */
+
+.cf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.cf-searchbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  min-width: 0;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--border));
+  border-radius: 2px;
+}
+
+.cf-searchbox:focus-within {
+  border-color: var(--accent);
+}
+
+.cf-search {
+  width: 22ch;
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--vscode-input-foreground);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font: inherit;
+}
+
+.cf-count {
+  white-space: nowrap;
+  font-size: 0.9em;
+}
+
+.cf-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.cf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cf-check input {
+  margin: 0;
+}
+
+.cf-sep {
+  align-self: stretch;
+  width: 1px;
+  background: var(--border);
+}
+
+.cf-zoombar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.cf-zoom {
+  min-width: 4ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Canvas ----------------------------------------------------------------------- */
+
+.cf-main {
+  flex: 1;
+  min-height: 280px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+  gap: 10px;
+}
+
+.cf-canvas {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.cf-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--muted) 28%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.cf-viewport.panning {
+  cursor: grabbing;
+}
+
+.cf-viewport:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.cf-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.cf-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.cf-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.cf-status .banner {
+  pointer-events: auto;
+  text-align: left;
+}
+
+/* Edges. Colors for import/added/broken and the hover blue/purple come from
+   turnFlow.css (.edge-*, .edge-import.hl-down/-up); these add what is new. */
+
+.cf-world .edge .line {
+  stroke-linecap: round;
+}
+
+.cf-world .edge.type-only .line {
+  stroke-dasharray: 4 3;
+}
+
+.cf-world .edge.impact .line {
+  stroke: var(--c-edit);
+  stroke-width: 2.6;
+}
+
+.cf-world .edge.impact .head {
+  fill: var(--c-edit);
+}
+
+.cf-world .edge.hl .line {
+  stroke-width: 2.8;
+}
+
+.cf-world .edge.hl.indirect-hl .line {
+  stroke-width: 1.8;
+  stroke-dasharray: 1 5;
+}
+
+.edge.hl-down .line,
+.edge.hl-down.edge-import .line {
+  stroke: var(--map-down);
+}
+
+.edge.hl-down .head,
+.edge.hl-down.edge-import .head {
+  fill: var(--map-down);
+}
+
+.edge.hl-up .line,
+.edge.hl-up.edge-import .line {
+  stroke: var(--map-up);
+}
+
+.edge.hl-up .head,
+.edge.hl-up.edge-import .head {
+  fill: var(--map-up);
+}
+
+.cf-world.focusing .edge:not(.hl) {
+  opacity: 0.07;
+}
+
+/* Nodes. */
+
+.cf-node {
+  --status: var(--border);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 9px 4px 8px;
+  overflow: hidden;
+  text-align: left;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--status);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cf-node:hover {
+  border-color: var(--accent);
+}
+
+.cf-node.status-created { --status: var(--added); }
+.cf-node.status-modified { --status: var(--modified); }
+.cf-node.status-deleted { --status: var(--deleted); }
+
+.cf-node.role-dependency,
+.cf-node.role-dependent {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+.cf-node.role-dependent { --status: var(--map-up); }
+.cf-node.role-dependency { --status: var(--map-down); }
+.cf-node.indirect { opacity: 0.85; }
+
+.cf-node.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.cf-node.shared::after {
+  content: "shared";
+  position: absolute;
+  right: 6px;
+  bottom: 3px;
+  font-size: 0.7em;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.cf-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cf-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family);
+  font-weight: 600;
+}
+
+.cf-node.status-deleted .cf-name,
+.cf-d-name.deleted {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.cf-meta {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.85em;
+}
+
+.cf-add { color: var(--added); }
+.cf-del { color: var(--deleted); }
+
+.cf-role {
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+}
+
+.cf-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85em;
+  direction: rtl;
+  text-align: left;
+}
+
+.cf-rows {
+  margin: 4px 0 0;
+  padding: 3px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.cf-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  height: 19px;
+  min-width: 0;
+  font-size: 0.9em;
+}
+
+.cf-glyph {
+  flex: none;
+  width: 1.2em;
+  text-align: center;
+  color: var(--muted);
+  font-family: var(--vscode-editor-font-family);
+  font-style: italic;
+}
+
+.cf-mark {
+  flex: none;
+  width: 1ch;
+  font-family: var(--vscode-editor-font-family);
+  font-weight: 700;
+}
+
+.sym-added .cf-mark { color: var(--added); }
+.sym-modified .cf-mark { color: var(--modified); }
+.sym-removed .cf-mark { color: var(--deleted); }
+.sym-uses .cf-mark { color: var(--c-edit); }
+.sym-removed .cf-rowname { text-decoration: line-through; text-decoration-thickness: 1px; }
+
+.cf-rowname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.cf-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 0.8em;
+}
+
+.cf-more {
+  color: var(--muted);
+}
+
+/* Hover and selection focus. */
+
+.cf-world.focusing .cf-node:not(.hl) {
+  opacity: 0.2;
+}
+
+.cf-node.hl-self {
+  border-color: var(--fg);
+  box-shadow: 0 0 0 1px var(--fg);
+}
+
+.cf-node.selected.hl-self {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.cf-node.hl-down { border-color: var(--map-down); }
+.cf-node.hl-up { border-color: var(--map-up); }
+.cf-node.hl.indirect-hl { opacity: 0.7; }
+.cf-node.sym-hit { background: color-mix(in srgb, var(--c-edit) 14%, var(--bg)); }
+
+/* Search. */
+
+.cf-node.dim {
+  opacity: 0.25;
+}
+
+.cf-node.match {
+  outline: 2px solid var(--vscode-editor-findMatchBorder, var(--warn));
+  outline-offset: 1px;
+}
+
+/* ---- Details ------------------------------------------------------------------------- */
+
+.cf-details {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+}
+
+.cf-d-top {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cf-d-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-d-name {
+  min-width: 0;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 1.1em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cf-d-path {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.cf-d-badges,
+.cf-d-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cf-d-lines {
+  font-family: var(--vscode-editor-font-family);
+}
+
+.cf-d-sec {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.cf-d-h {
+  margin: 0 0 6px;
+  font-size: 0.8em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+h2.cf-d-h {
+  font-size: 1em;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--fg);
+}
+
+.cf-d-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cf-d-sym {
+  font-family: var(--vscode-editor-font-family);
+  overflow-wrap: anywhere;
+}
+
+.cf-d-symmeta {
+  margin-left: 6px;
+  font-size: 0.9em;
+}
+
+.cf-d-uses {
+  margin-left: 1.4em;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.cf-d-impact {
+  margin-left: 1.4em;
+  font-size: 0.9em;
+  color: var(--c-edit);
+  overflow-wrap: anywhere;
+}
+
+.cf-d-file {
+  font-family: var(--vscode-editor-font-family);
+  text-align: left;
+}
+
+.cf-tag {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.cf-d-used {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--c-edit);
+  border-radius: 8px;
+  color: var(--c-edit);
+  cursor: pointer;
+  font-size: 0.85em;
+  background: transparent;
+}
+
+.cf-d-used[aria-pressed="true"] {
+  background: var(--c-edit);
+  color: var(--bg);
+}
+
+.cf-d-note {
+  margin: 0;
+}
+
+/* Diff. */
+
+.cf-diff {
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cf-diff .cf-d-note {
+  padding: 6px 8px;
+}
+
+.dh {
+  position: sticky;
+  left: 0;
+  padding: 2px 8px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.dl {
+  display: grid;
+  grid-template-columns: 4ch 4ch 2ch auto;
+  min-width: max-content;
+  white-space: pre;
+}
+
+.dl .ln {
+  padding-right: 6px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+
+.dl .sg {
+  text-align: center;
+  user-select: none;
+}
+
+.dl.add { background: color-mix(in srgb, var(--added) 18%, transparent); }
+.dl.del { background: color-mix(in srgb, var(--deleted) 18%, transparent); }
+.dl.add .sg { color: var(--added); }
+.dl.del .sg { color: var(--deleted); }
+
+/* ---- Legend and index line ------------------------------------------------------------- */
+
+.cf-app .legend {
+  margin: 0;
+}
+
+.cf-index {
+  margin: 0;
+  font-size: 0.9em;
+}
+
+.cf-index .text-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.swatch-created,
+.swatch-modified,
+.swatch-deleted {
+  width: 16px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  background: var(--bg);
+}
+
+.swatch-created { border-left-color: var(--added); }
+.swatch-modified { border-left-color: var(--modified); }
+.swatch-deleted { border-left-color: var(--deleted); }
+
+.swatch-impact {
+  width: 22px;
+  height: 0;
+  border-top: 3px solid var(--c-edit);
+}
+
+/* ---- Collapsed extras: notes, filters, legend ------------------------------------------ */
+
+.cf-notes,
+.cf-legend-menu {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.cf-notes > summary,
+.cf-legend-menu > summary,
+.cf-filter-menu > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.cf-notes-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
+
+.cf-filter-menu {
+  position: relative;
+}
+
+.cf-filter-menu > summary {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+
+.cf-filter-menu > summary:hover,
+.cf-filter-menu[open] > summary {
+  border-color: var(--accent);
+}
+
+.cf-filter-menu .cf-filters {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 200px;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.cf-filter-menu .cf-sep {
+  align-self: auto;
+  width: 100%;
+  height: 1px;
+}
+
+/* ---- Large graphs ---------------------------------------------------------------------------- */
+
+/* A folder heading above its group of files (4 columns of nodes wide). */
+.cf-lane {
+  position: absolute;
+  width: 1004px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-hint {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  max-width: min(520px, calc(100% - 20px));
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.9em;
+  pointer-events: none;
+}
+
+.cf-world.dense:not(.focusing) .edge:not(.hl) {
+  opacity: 0.25;
+}
+
+.cf-world.dense .edge:not(.hl) .line {
+  stroke-width: 1;
+}
+
+.cf-in {
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+  white-space: nowrap;
+}
+
+/* The list of changes, shown when no file is selected. */
+
+.cf-sum {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.cf-sum-dir {
+  margin: 0 0 3px;
+  color: var(--muted);
+  font-size: 0.8em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  overflow-wrap: anywhere;
+}
+
+.cf-sum-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cf-sum-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 4px 6px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.cf-sum-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+}
+
+.cf-sum-name {
+  font-family: var(--vscode-editor-font-family);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cf-sum-delta {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+}
+
+.cf-sum-syms {
+  grid-column: 2 / -1;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Full screen: only the toolbar and the graph ------------------------------------------- */
+
+.app.cf-app.cf-expanded {
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.cf-expanded .head,
+.cf-expanded .cf-stats,
+.cf-expanded .cf-banners,
+.cf-expanded .cf-legend-host,
+.cf-expanded .cf-index {
+  display: none;
+}
+
+.cf-expanded .cf-main {
+  position: relative;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The details open over the graph, and only while a file is selected. */
+.cf-expanded .cf-details {
+  display: none;
+  position: absolute;
+  z-index: 6;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: min(400px, calc(100% - 16px));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.cf-expanded.has-selection .cf-details {
+  display: block;
+}
+
+@media (max-width: 900px) {
+  .app.cf-app {
+    height: auto;
+    min-height: 100vh;
+  }
+
+  .cf-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(360px, 60vh) auto;
+  }
+
+  .cf-details {
+    max-height: 60vh;
+  }
+
+  .cf-zoombar {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-node {
+    transition: none;
+  }
+}

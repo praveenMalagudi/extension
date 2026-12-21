@@ -38,6 +38,12 @@ the agent's own summary.
   the files that import a changed file (but were not changed) dimmed. Flags
   imports added in the turn and files that still import a file the turn
   deleted. TypeScript/JavaScript and Python.
+- **Change Flow**: see what one message changed *inside* each file (lines,
+  functions, classes) and what that could affect: a graph of the files it
+  changed, what imports them (directly or through other files) and what they
+  import, with the files that use a changed function or class marked. Opens
+  on the modified files; select a file to see its connections and its diff.
+  TypeScript/JavaScript are read with a real parser; Python from its text.
 - **Unattributed change warnings**: files a turn changed that no agent edit
   wrote (a shell command, formatter, build step, another tool, or you) are
   flagged in the sidebar and in Turn Flow.
@@ -96,7 +102,8 @@ message, then each step in order, then the files that changed.
   ![A replay half way through: the steps so far are shown and the files they touched are lit](docs/images/turn-flow-replay.png)
 
 - Click a changed file (or the step that wrote it) for that turn's diff; click
-  a read file to open it. Hover a file to highlight the steps that touched it.
+  a read file to open it. Hover a file, or a step, to highlight every step
+  that touched the same files; the rest of the flow dims.
 - ‹ › moves between turns. The current turn updates live while the agent
   works, and keeps showing once it becomes a checkpoint.
 - Files changed in a turn with no matching agent edit are called out at the
@@ -107,6 +114,51 @@ file it wrote (as that turn's diff) or read. A file the turn changed without
 a matching agent edit is marked **no agent edit**.
 
 <img src="docs/images/agent-steps.png" width="450" alt="The Agent Changes sidebar: a turn's changed files, a 'no agent edit' warning on package.json, and the turn's agent steps">
+
+### Change Flow
+
+![Change Flow: open a message's graph, select a file to see what connects to it, filter, go full screen, and move between messages](docs/images/change-flow-demo.gif)
+
+[Full-quality video (MP4)](docs/images/change-flow-demo.mp4) · [Screenshot](docs/images/change-flow.png) · [Full screen](docs/images/change-flow-full.png)
+
+*The demo runs on a small example project (a shopping cart) in which an agent
+adds coupon codes and removes an old discount.*
+
+Click **View Change Flow** in Turn Flow (or the flow icon on a message in the
+sidebar) to see what one message changed and how it connects to the code
+around it. Every message has its own graph.
+
+- Boxes are files. Changed files are marked A, M or D with the lines added
+  and removed, and list the functions and classes that were added (+),
+  modified (~) or removed (−). Dashed boxes are files that were not changed:
+  the files that import a changed file, directly or through other files
+  (dependents), and the files a changed file imports.
+- Arrows point from the importing file to the file it imports. A thick orange
+  arrow means the importing file uses a function or class the message
+  changed. Green arrows are imports added in the message; red dashed arrows
+  are files that still import a file the message deleted.
+- Click a file for its details: what changed, what it imports, what imports
+  it, and the message's diff of it. Click **used by N** on a changed symbol
+  to light up the files that use it. Double-click a file to open it.
+- It opens showing only the **modified** files, grouped by folder, each with
+  its functions and classes and how many files import it (← N). Select a file
+  and the files directly connected to it appear around it. **Filters** adds
+  created and deleted files, imported files, dependents, indirect dependents,
+  files connected to only one changed file, or only files that use changed
+  code. With no file selected, the side panel lists every change by folder.
+- Drag to pan, scroll to pan, Ctrl or Cmd with scroll (or + and −) to zoom,
+  **F** to fit, **E** (or the expand button) for full screen, **/** to search
+  files, functions and classes. Fit-to-screen never shrinks the text below a
+  readable size: a very large graph starts at the top-left and you scroll.
+
+Relationships are read from the code, not guessed. JavaScript and TypeScript
+(including JSX, TSX, and the script parts of Vue, Svelte and Astro files) are
+parsed with the TypeScript parser, which is loaded the first time you open a
+Change Flow. Python is read from the text of its statements and marked
+"text-based". Dependents are found from an index of the project's imports that
+is built once, saved, and updated as files change; they reflect the project as
+it is now, so an old message can show later edits to its dependents. All of it
+runs on your machine.
 
 ### File map
 
@@ -119,9 +171,12 @@ Switch Turn Flow to **File map** to see how the turn's changes connect:
   the diff.
 - Green arrows are imports added in this turn. Red dashed arrows are files
   that still import a file the turn deleted, and a warning lists them.
-- Click a changed file for its diff, any other file to open it. Hover a file
-  to highlight its imports. Large maps are grouped by folder; click a folder
-  to expand it.
+- Click a changed file for its diff, any other file to open it. Large maps
+  are grouped by folder; click a folder to expand it.
+- **Hover (or focus with the keyboard) a file** to see everything it is
+  connected to and dim the rest. Blue is what the file imports, following the
+  arrows; purple is what imports it. Solid links are direct; dotted links and
+  faded boxes go through other files.
 
 Imports are read from the text of TypeScript, JavaScript (including Vue,
 Svelte and Astro) and Python files, as they were at the end of the turn,

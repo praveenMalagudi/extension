@@ -2,7 +2,7 @@
   "name": "agent-change-guard",
   "displayName": "Agent Change Guard",
   "description": "Agent change tracker for Claude Code, Codex, and Cursor: track, diff, checkpoint, and revert AI agent file changes without touching git.",
-  "version": "0.2.8",
+  "version": "0.3.0",
   "publisher": "PraveenMalagudi",
   "license": "MIT",
   "repository": {
@@ -159,6 +159,11 @@
         "icon": "$(workflow)"
       },
       {
+        "command": "agentChangeGuard.showChangeFlow",
+        "title": "Agent Change Guard: View Change Flow",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "agentChangeGuard.openDiff",
         "title": "Agent Change Guard: Open Diff",
         "icon": "$(diff)"
@@ -229,6 +234,31 @@
         },
         {
           "command": "agentChangeGuard.showTurnFlow",
+          "when": "view == agentChangesView && viewItem =~ /^agentPendingGroup/",
+          "group": "1_checkpoint@0"
+        },
+        {
+          "command": "agentChangeGuard.showChangeFlow",
+          "when": "view == agentChangesView && viewItem =~ /^agentSession/",
+          "group": "1_session@0"
+        },
+        {
+          "command": "agentChangeGuard.showChangeFlow",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "agentChangeGuard.showChangeFlow",
+          "when": "view == agentChangesView && viewItem =~ /^agentPendingGroup/",
+          "group": "inline@0"
+        },
+        {
+          "command": "agentChangeGuard.showChangeFlow",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "group": "1_checkpoint@0"
+        },
+        {
+          "command": "agentChangeGuard.showChangeFlow",
           "when": "view == agentChangesView && viewItem =~ /^agentPendingGroup/",
           "group": "1_checkpoint@0"
         },
@@ -307,10 +337,11 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run typecheck && npm run build",
-    "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
-    "compile": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
-    "watch": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
-    "typecheck": "tsc -p ./ --noEmit",
+    "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify && esbuild src/analyzer.ts --bundle --outfile=out/analyzer.js --format=cjs --platform=node --minify",
+    "compile": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap && esbuild src/analyzer.ts --bundle --outfile=out/analyzer.js --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/analyzer.ts --bundle --outfile=out/analyzer.js --format=cjs --platform=node --sourcemap && esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "typecheck": "tsc -p ./ --noEmit && tsc -p test --noEmit",
+    "test": "esbuild src/analyzer.ts --bundle --platform=node --format=cjs --outfile=out-test/analyzer.js --log-level=warning && esbuild test/*.test.ts --bundle --platform=node --format=cjs --outdir=out-test --alias:vscode=./test/vscodeStub.ts --log-level=warning && node --test out-test/*.test.js",
     "package": "npx @vscode/vsce package"
   },
   "dependencies": {

@@ -228,7 +228,10 @@ export function extractUserPrompt(line: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (entry?.type !== "user" || entry.isMeta) {
+  // isCompactSummary: the "This session is being continued from a previous
+  // conversation…" summary Claude Code writes when it compacts a long chat.
+  // It is not something the user said, so it must not start a turn.
+  if (entry?.type !== "user" || entry.isMeta || entry.isCompactSummary) {
     return undefined;
   }
   const message = entry.message;
@@ -256,5 +259,16 @@ export function extractUserPrompt(line: string): string | undefined {
   if (!text || text.startsWith("<")) {
     return undefined;
   }
+  // Claude Code records Esc / a declined tool as a user entry reading
+  // "[Request interrupted by user]" (or "… for tool use]"). It ends the
+  // turn; it is not a new message.
+  if (isInterruptNotice(text)) {
+    return undefined;
+  }
   return text;
+}
+
+/** The text Claude Code records when the user interrupts a turn. */
+export function isInterruptNotice(text: string): boolean {
+  return text.startsWith("[Request interrupted by user");
 }

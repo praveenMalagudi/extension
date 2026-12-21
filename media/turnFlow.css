@@ -9,6 +9,8 @@
   --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
   --line: var(--vscode-panel-border, rgba(128, 128, 128, 0.45));
   --accent: var(--vscode-focusBorder, #0078d4);
+  --map-down: var(--vscode-charts-blue, #3794ff); /* file map: what a file imports */
+  --map-up: var(--vscode-charts-purple, #b180d7); /* file map: what imports a file */
   --link: var(--vscode-textLink-foreground, #3794ff);
   --error: var(--vscode-errorForeground, #f14c4c);
   --warn: var(--vscode-editorWarning-foreground, #cca700);
@@ -894,6 +896,22 @@ summary:focus-visible {
   border-top: 2px dashed var(--deleted);
 }
 
+.swatch-down,
+.swatch-up,
+.swatch-indirect {
+  width: 22px;
+  height: 0;
+  border-top: 2px solid var(--map-down);
+}
+
+.swatch-up {
+  border-top-color: var(--map-up);
+}
+
+.swatch-indirect {
+  border-top: 2px dotted var(--fg);
+}
+
 .map-scroll {
   overflow: auto;
   max-height: max(320px, calc(100vh - 120px));
@@ -944,19 +962,35 @@ summary:focus-visible {
 }
 
 .map-canvas.focusing .edge:not(.hl) {
-  opacity: 0.12;
+  opacity: 0.08;
 }
 
+/* Hover focus: blue follows what the hovered file imports, purple what
+   imports it. Direct links are solid, links through other files dotted. */
 .edge.hl .line {
   stroke-width: 2.4;
 }
 
-.edge-import.hl .line {
-  stroke: var(--accent);
+.edge.hl.indirect .line {
+  stroke-width: 1.8;
+  stroke-dasharray: 1 5;
+  stroke-linecap: round;
 }
 
-.edge-import.hl .head {
-  fill: var(--accent);
+.edge-import.hl-down .line {
+  stroke: var(--map-down);
+}
+
+.edge-import.hl-down .head {
+  fill: var(--map-down);
+}
+
+.edge-import.hl-up .line {
+  stroke: var(--map-up);
+}
+
+.edge-import.hl-up .head {
+  fill: var(--map-up);
 }
 
 .map-node {
@@ -1049,6 +1083,23 @@ summary:focus-visible {
   color: var(--fg);
 }
 
+.map-node.hl-self {
+  border-color: var(--fg);
+  box-shadow: 0 0 0 1px var(--fg);
+}
+
+.map-node.hl-down {
+  border-color: var(--map-down);
+}
+
+.map-node.hl-up {
+  border-color: var(--map-up);
+}
+
+.map-node.hl.indirect {
+  opacity: 0.7;
+}
+
 .map-node.status-created.hl,
 .map-node.status-modified.hl,
 .map-node.status-deleted.hl,
@@ -1059,7 +1110,7 @@ summary:focus-visible {
 }
 
 .map-canvas.focusing .map-node:not(.hl) {
-  opacity: 0.3;
+  opacity: 0.2;
 }
 
 .map-unlinked h2 {

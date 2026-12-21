@@ -40,6 +40,8 @@ export interface TurnFlowActions {
     column: vscode.ViewColumn,
   ): Promise<void>;
   openSource(source: AgentMessageSource): Promise<void>;
+  /** Open the Change Flow graph for a turn. */
+  openChangeFlow(ref: TurnRef): void;
 }
 
 /** A file in the panel's file list. */
@@ -192,6 +194,16 @@ export class TurnFlowPanel {
       case "map":
         this.requestMap();
         return;
+      case "changeFlow": {
+        const resolved = this.resolve();
+        if (resolved) {
+          this.actions.openChangeFlow({
+            sessionId: resolved.session.id,
+            checkpointId: resolved.checkpoint?.id,
+          });
+        }
+        return;
+      }
       case "openSource": {
         const source = this.resolve()?.source;
         if (source) {

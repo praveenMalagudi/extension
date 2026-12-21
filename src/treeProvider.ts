@@ -368,6 +368,13 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     const count = session.pendingFiles.length;
     const agent = session.currentTurnSource?.agent;
     const { current } = await this.sessions.usageOf(session);
+    // The turn stays open until the next message arrives, but the agent may
+    // already have finished it: its transcript says so.
+    const source = session.currentTurnSource;
+    const trace = source
+      ? await this.traces.get(source, false, session.currentTurnLabel)
+      : undefined;
+    const done = trace?.complete === true;
     const item = new vscode.TreeItem(
       session.currentTurnLabel ?? "Current turn",
       count > 0
@@ -378,14 +385,16 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       agent,
       current,
       `${count} file${count === 1 ? "" : "s"}`,
-      "in progress",
+      done ? (trace?.interrupted ? "stopped" : "completed") : "in progress",
     );
     if (agent && current) {
       const tooltip = new vscode.MarkdownString();
       appendUsage(tooltip, agent, current, "so far");
       item.tooltip = tooltip;
     }
-    item.iconPath = new vscode.ThemeIcon("loading~spin");
+    item.iconPath = new vscode.ThemeIcon(
+      done ? (trace?.interrupted ? "stop-circle" : "check") : "loading~spin",
+    );
     item.contextValue = session.currentTurnSource
       ? "agentPendingGroup.source"
       : "agentPendingGroup";

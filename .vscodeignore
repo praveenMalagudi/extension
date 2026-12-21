@@ -9,4 +9,7 @@ out/**
 *.vsix
 media/icon-source.svg
 docs/**
+test/**
+out-test/**
 !out/extension.js
+!out/analyzer.js

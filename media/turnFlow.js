@@ -84,6 +84,7 @@
     stepBack: [["path", "M4 3v10M12.5 3L7 8l5.5 5z"]],
     stepForward: [["path", "M12 3v10M3.5 3L9 8l-5.5 5z"]],
     link: [["path", "M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5V13.5H2.5V4H6.5"]],
+    flow: [["circle", 3.5, 3.5, 1.75], ["circle", 12.5, 8, 1.75], ["circle", 3.5, 12.5, 1.75], ["path", "M5 4.5l6 2.8M5 11.5l6-2.8"]],
   };
 
   /** @type {any} */
@@ -302,6 +303,14 @@
     });
 
     const actions = el("div", { class: "head-actions" });
+    const changeFlow = el(
+      "button",
+      { class: "button secondary", type: "button", title: "See how this message's changes connect to each other and to the rest of the code" },
+      icon("flow"),
+      "View Change Flow",
+    );
+    changeFlow.addEventListener("click", () => vscode.postMessage({ type: "changeFlow" }));
+    actions.append(changeFlow);
     if (model.hasSource) {
       const open = el("button", { class: "text-button", type: "button" }, icon("link"), "Open original message");
       open.addEventListener("click", () => vscode.postMessage({ type: "openSource" }));
@@ -1108,8 +1117,13 @@
     svg.setAttribute("width", String(width));
     svg.setAttribute("height", String(height));
     svg.setAttribute("aria-hidden", "true");
-    /** @type {Map<any, Element[]>} */
-    const edgeEls = new Map(graph.nodes.map((/** @type {any} */ n) => [n, []]));
+    /** The drawn <g> of every edge, so hovering can restyle whole chains. */
+    /** @type {Map<any, Element>} */
+    const edgeEls = new Map();
+    /** @type {Map<any, any[]>} */
+    const outEdges = new Map(graph.nodes.map((/** @type {any} */ n) => [n, []]));
+    /** @type {Map<any, any[]>} */
+    const inEdges = new Map(graph.nodes.map((/** @type {any} */ n) => [n, []]));
     for (const e of graph.edges) {
       const geo = edgeGeometry(e);
       const g = document.createElementNS(ns, "g");
@@ -1123,9 +1137,86 @@
       head.setAttribute("d", `M${ex - 7 * geo.dir},${ey - 4} L${ex},${ey} L${ex - 7 * geo.dir},${ey + 4} Z`);
       g.append(line, head);
       svg.append(g);
-      edgeEls.get(e.from)?.push(g);
-      edgeEls.get(e.to)?.push(g);
+      edgeEls.set(e, g);
+      outEdges.get(e.from)?.push(e);
+      inEdges.get(e.to)?.push(e);
     }
+    /**
+     * Distance in edges from `start` to every node it reaches by following
+     * `edges` (1 = direct). Import cycles are fine: each node is visited once.
+     * @param {any} start
+     * @param {Map<any, any[]>} edges
+     * @param {(e: any) => any} next
+     */
+    const reach = (start, edges, next) => {
+      /** @type {Map<any, number>} */
+      const depth = new Map([[start, 0]]);
+      const queue = [start];
+      for (let i = 0; i < queue.length; i++) {
+        const node = queue[i];
+        for (const e of edges.get(node) || []) {
+          const other = next(e);
+          if (!depth.has(other)) {
+            depth.set(other, /** @type {number} */ (depth.get(node)) + 1);
+            queue.push(other);
+          }
+        }
+      }
+      return depth;
+    };
+    const HL_CLASSES = ["hl", "hl-self", "hl-down", "hl-up", "indirect"];
+    /** Elements restyled by the current hover, to reset them cheaply. */
+    /** @type {Element[]} */
+    let lit = [];
+    /**
+     * @param {Element} elem
+     * @param {...string} classes
+     */
+    const mark = (elem, ...classes) => {
+      elem.classList.add("hl", ...classes);
+      lit.push(elem);
+    };
+    const clearHighlight = () => {
+      for (const elem of lit) {
+        elem.classList.remove(...HL_CLASSES);
+      }
+      lit = [];
+      canvas.classList.remove("focusing");
+    };
+    /**
+     * Light up everything connected to `n`, direction by color: what it
+     * imports (down, following arrows) and what imports it (up, against them).
+     * Direct links are solid, links through other files are dotted.
+     * @param {any} n
+     */
+    const highlight = (n) => {
+      clearHighlight();
+      const down = reach(n, outEdges, (e) => e.to);
+      const up = reach(n, inEdges, (e) => e.from);
+      canvas.classList.add("focusing");
+      mark(n.el, "hl-self");
+      for (const [other, d] of down) {
+        if (other !== n) {
+          mark(other.el, "hl-down", ...(d > 1 ? ["indirect"] : []));
+        }
+      }
+      for (const [other, d] of up) {
+        // In an import cycle a file is on both sides: the nearer side wins.
+        const dd = down.get(other);
+        if (other !== n && (dd === undefined || d < dd)) {
+          other.el.classList.remove("hl-down");
+          other.el.classList.toggle("indirect", d > 1);
+          mark(other.el, "hl-up");
+        }
+      }
+      for (const [e, g] of edgeEls) {
+        if (down.has(e.from)) {
+          mark(g, "hl-down", ...(e.from !== n ? ["indirect"] : []));
+        } else if (up.has(e.to)) {
+          mark(g, "hl-up", ...(e.to !== n ? ["indirect"] : []));
+        }
+      }
+    };
     canvas.append(svg);
     for (const n of graph.nodes) {
       const node = mapNode(n, graph);
@@ -1134,28 +1225,10 @@
       node.style.width = `${NODE_W}px`;
       node.style.height = `${NODE_H}px`;
       n.el = node;
-      const linked = new Set([n]);
-      for (const e of graph.edges) {
-        if (e.from === n) {
-          linked.add(e.to);
-        } else if (e.to === n) {
-          linked.add(e.from);
-        }
-      }
-      /** @param {boolean} on */
-      const highlight = (on) => {
-        canvas.classList.toggle("focusing", on);
-        for (const other of linked) {
-          other.el.classList.toggle("hl", on);
-        }
-        for (const g of edgeEls.get(n) || []) {
-          g.classList.toggle("hl", on);
-        }
-      };
-      node.addEventListener("mouseenter", () => highlight(true));
-      node.addEventListener("mouseleave", () => highlight(false));
-      node.addEventListener("focus", () => highlight(true));
-      node.addEventListener("blur", () => highlight(false));
+      node.addEventListener("mouseenter", () => highlight(n));
+      node.addEventListener("mouseleave", clearHighlight);
+      node.addEventListener("focus", () => highlight(n));
+      node.addEventListener("blur", clearHighlight);
       canvas.append(node);
     }
     return el("div", { class: "map-scroll" }, canvas);
@@ -1285,6 +1358,9 @@
       item("swatch-changed", "Changed in this turn"),
       item("swatch-dependent", "Imports a changed file, not changed"),
       item("swatch-import", "Arrow: imports"),
+      item("swatch-down", "On hover: what it imports"),
+      item("swatch-up", "On hover: what imports it"),
+      item("swatch-indirect", "Dotted: through other files"),
       kinds.has("added") ? item("swatch-added", "Import added this turn") : null,
       kinds.has("broken") ? item("swatch-broken", "Imports a file this turn deleted") : null,
     );
@@ -1591,8 +1667,22 @@
     if (!keys.size) {
       return;
     }
-    shell.addEventListener("mouseenter", () => keys.forEach((k) => fileRows.get(k)?.classList.add("linked")));
-    shell.addEventListener("mouseleave", () => keys.forEach((k) => fileRows.get(k)?.classList.remove("linked")));
+    // Hovering (or focusing) a step lights up its files in the list and every
+    // other step that touched one of them, and dims the rest of the flow.
+    /** @param {boolean} on */
+    const focusConnected = (on) => {
+      for (const k of keys) {
+        fileRows.get(k)?.classList.toggle("linked", on);
+        for (const node of nodesByFile.get(k) || []) {
+          node.classList.toggle("linked", on);
+        }
+      }
+      app.querySelector(".flow-wrap")?.classList.toggle("focusing", on);
+    };
+    shell.addEventListener("mouseenter", () => focusConnected(true));
+    shell.addEventListener("mouseleave", () => focusConnected(false));
+    shell.addEventListener("focusin", () => focusConnected(true));
+    shell.addEventListener("focusout", () => focusConnected(false));
   }
 
   /**
