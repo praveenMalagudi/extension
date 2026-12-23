@@ -2,7 +2,7 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
-## [Unreleased]
+## [0.3.1] — 2026-12-23
 
 ### Fixed
 
