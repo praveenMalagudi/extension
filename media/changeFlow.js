@@ -92,6 +92,9 @@
   /** File diffs received, by `${key}|${path}`. */
   /** @type {Map<string, any>} */
   const detailCache = new Map();
+  /** Cached diffs that may be out of date: shown until the new one arrives. */
+  /** @type {Set<string>} */
+  const staleDetails = new Set();
 
   // The parts of the page that persist between renders, so the search box keeps focus.
   const head = el("header", { class: "head" });
@@ -176,9 +179,12 @@
       selectedSymbol = null;
       hoverId = null;
     }
-    for (const k of [...detailCache.keys()]) {
-      if (k.startsWith(`${model.key}|`) && model.live) {
-        detailCache.delete(k); // A running message's diff keeps changing.
+    if (model.key.endsWith(":pending")) {
+      // Not closed into a checkpoint yet, so its diffs can have changed.
+      for (const k of detailCache.keys()) {
+        if (k.startsWith(`${model.key}|`)) {
+          staleDetails.add(k);
+        }
       }
     }
     modelById = new Map(model.nodes.map((/** @type {any} */ n) => [n.id, n]));
@@ -199,7 +205,10 @@
       selectedSymbol = null;
     }
     app.classList.toggle("has-selection", !!selectedId);
+    const top = sameTurn ? details.scrollTop : 0;
     renderDetails();
+    details.scrollTop = top;
+    requestDetails(selectedId);
   }
 
   function renderHead() {
@@ -969,11 +978,18 @@
     }
     app.classList.toggle("has-selection", !!id);
     renderDetails();
-    if (id) {
-      const n = model.nodes.find((/** @type {any} */ x) => x.id === id);
-      if (n && n.role === "changed" && n.canDiff && !detailCache.has(`${model.key}|${id}`)) {
-        vscode.postMessage({ type: "details", path: id });
-      }
+    requestDetails(id);
+  }
+
+  /**
+   * Ask for a file's diff unless an up-to-date one is here.
+   * @param {string | null} id
+   */
+  function requestDetails(id) {
+    const n = id ? model.nodes.find((/** @type {any} */ x) => x.id === id) : null;
+    const key = `${model.key}|${id}`;
+    if (n && n.role === "changed" && n.canDiff && (!detailCache.has(key) || staleDetails.has(key))) {
+      vscode.postMessage({ type: "details", path: id });
     }
   }
 
@@ -982,9 +998,15 @@
     if (!model || msg.key !== model.key) {
       return;
     }
-    detailCache.set(`${msg.key}|${msg.path}`, msg.error ? { error: msg.error } : msg.details);
-    if (selectedId === msg.path) {
+    const key = `${msg.key}|${msg.path}`;
+    const next = msg.error ? { error: msg.error } : msg.details;
+    const same = JSON.stringify(detailCache.get(key)) === JSON.stringify(next);
+    detailCache.set(key, next);
+    staleDetails.delete(key);
+    if (selectedId === msg.path && !same) {
+      const top = details.scrollTop;
       renderDetails();
+      details.scrollTop = top; // The diff was updated in place: keep the reader's position.
     }
   }
 

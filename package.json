@@ -44,7 +44,9 @@
     "color": "#1e2430",
     "theme": "dark"
   },
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "viewsContainers": {
@@ -125,6 +127,24 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically start a session when Codex receives a message and no session is active. Snapshots the workspace, which can take a moment on large projects."
+        },
+        "agentChangeGuard.newSessionAfterIdleDays": {
+          "type": "number",
+          "default": 7,
+          "minimum": 0,
+          "description": "When a session that started by itself has had no message for this many days, the next message ends it and starts a new one. The old session stays listed. 0 = never."
+        },
+        "agentChangeGuard.storage.keepDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Delete the saved copies of sessions that were closed this many days ago. Those sessions stay listed, but can no longer be reverted or compared. Your project's files are not touched. 0 = keep them until you accept or remove the session."
+        },
+        "agentChangeGuard.storage.maxMB": {
+          "type": "number",
+          "default": 1024,
+          "minimum": 0,
+          "description": "When a project's saved copies take more than this (in MB), delete those of its oldest closed sessions. The active session and sessions closed in the last day are always kept, even over the limit. 0 = no limit."
         }
       }
     },
@@ -178,6 +198,10 @@
         "title": "Agent Change Guard: Revert Session"
       },
       {
+        "command": "agentChangeGuard.undoRevert",
+        "title": "Agent Change Guard: Undo Last Revert or Restore"
+      },
+      {
         "command": "agentChangeGuard.markAccepted",
         "title": "Agent Change Guard: Mark as Accepted",
         "icon": "$(check)"
@@ -219,7 +243,7 @@
         },
         {
           "command": "agentChangeGuard.showTurnFlow",
-          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.|$)/",
           "group": "inline@0"
         },
         {
@@ -229,7 +253,7 @@
         },
         {
           "command": "agentChangeGuard.showTurnFlow",
-          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.|$)/",
           "group": "1_checkpoint@0"
         },
         {
@@ -244,7 +268,7 @@
         },
         {
           "command": "agentChangeGuard.showChangeFlow",
-          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.|$)/",
           "group": "inline@0"
         },
         {
@@ -254,7 +278,7 @@
         },
         {
           "command": "agentChangeGuard.showChangeFlow",
-          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.|$)/",
           "group": "1_checkpoint@0"
         },
         {
@@ -269,27 +293,27 @@
         },
         {
           "command": "agentChangeGuard.markAccepted",
-          "when": "view == agentChangesView && viewItem =~ /^agentSession/",
+          "when": "view == agentChangesView && viewItem =~ /^agentSession(\\.active)?$/",
           "group": "1_session@2"
         },
         {
           "command": "agentChangeGuard.revertSession",
-          "when": "view == agentChangesView && viewItem =~ /^agentSession/",
+          "when": "view == agentChangesView && viewItem =~ /^agentSession(\\.active)?$/",
           "group": "1_session@3"
         },
         {
           "command": "agentChangeGuard.removeSession",
-          "when": "view == agentChangesView && viewItem == agentSession",
+          "when": "view == agentChangesView && viewItem =~ /^agentSession(\\.accepted)?$/",
           "group": "1_session@4"
         },
         {
           "command": "agentChangeGuard.restoreCheckpoint",
-          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint/",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint(\\.source)?$/",
           "group": "1_checkpoint@1"
         },
         {
           "command": "agentChangeGuard.openSourceMessage",
-          "when": "view == agentChangesView && viewItem == agentCheckpoint.source",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint\\.source/",
           "group": "inline@1"
         },
         {
@@ -299,7 +323,7 @@
         },
         {
           "command": "agentChangeGuard.openSourceMessage",
-          "when": "view == agentChangesView && viewItem == agentCheckpoint.source",
+          "when": "view == agentChangesView && viewItem =~ /^agentCheckpoint\\.source/",
           "group": "1_checkpoint@2"
         },
         {

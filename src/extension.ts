@@ -1,5 +1,6 @@
 import * as path from "path";
 import * as vscode from "vscode";
+import { reportOnce } from "./agentMessages";
 import { ChangeFlows } from "./changeFlow";
 import { ChangeFlowActions, ChangeFlowPanel } from "./changeFlowPanel";
 import { ClaudeWatcher } from "./claudeWatcher";
@@ -8,13 +9,22 @@ import { CodeAnalysis } from "./codeAnalysis";
 import { AgentDecorationProvider } from "./decorations";
 import { DependencyIndex } from "./dependencyIndex";
 import { FileMaps } from "./fileMap";
-import { FileState, SessionManager } from "./sessionManager";
+import {
+  ApplyResult,
+  FileAction,
+  FileState,
+  SessionManager,
+  SkippedFile,
+} from "./sessionManager";
 import { SnapshotManager } from "./snapshotManager";
 import { AgentTreeProvider, TreeNode } from "./treeProvider";
 import { TurnFlowActions, TurnFlowPanel, TurnRef } from "./turnFlowPanel";
 import { TurnTraces } from "./turnTrace";
 import { AgentMessageSource, AgentSession } from "./types";
 import { getWorkspaceFolder, isProbablyBinary, toAbsolutePath } from "./utils";
+
+/** Old copies are looked for once the window has settled, not while it opens. */
+const CLEAN_STORAGE_MS = 30_000;
 
 /** Virtual scheme used to show an empty side in a diff (created/deleted). */
 const EMPTY_SCHEME = "agentguard-empty";
@@ -68,8 +78,17 @@ export function activate(context: vscode.ExtensionContext): void {
   // A session may have been active when the window closed; pick up anything
   // that changed while we were not watching.
   if (sessions.getActiveSession()) {
-    void sessions.reconcile();
+    void sessions
+      .reconcile()
+      .catch((err) =>
+        reportOnce("changes made while the window was closed could not be read", err),
+      );
   }
+  const cleaning = setTimeout(async () => {
+    await sessions.removeOrphans();
+    await sessions.cleanStorage();
+  }, CLEAN_STORAGE_MS);
+  context.subscriptions.push({ dispose: () => clearTimeout(cleaning) });
   // Sessions recorded by versions without token usage: fill it in from the
   // transcripts that still exist.
   void sessions.backfillUsage().catch((err) =>
@@ -129,12 +148,22 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   register("agentChangeGuard.revertFile", async (node?: unknown) =>
-    revertFile(sessions, asFileNode(node) ?? (await pickFile(sessions))),
+    revertFile(
+      sessions,
+      asFileNode(node) ??
+        (await pickFile(sessions, (s) => sessions.canRewind(s))),
+    ),
   );
 
   register("agentChangeGuard.revertSession", async (node?: unknown) =>
-    revertSession(sessions, asSession(node) ?? (await pickSession(sessions))),
+    revertSession(
+      sessions,
+      asSession(node) ??
+        (await pickSession(sessions, (s) => sessions.canRewind(s))),
+    ),
   );
+
+  register("agentChangeGuard.undoRevert", async () => undoLatest(sessions));
 
   register("agentChangeGuard.markAccepted", async (node?: unknown) =>
     markAccepted(sessions, asSession(node) ?? (await pickSession(sessions))),
@@ -159,8 +188,16 @@ function createStatusBar(sessions: SessionManager): vscode.StatusBarItem {
   item.command = "workbench.view.extension.agentChangeGuard";
   const update = () => {
     const active = sessions.getActiveSession();
+    item.backgroundColor = undefined;
     if (!active) {
-      item.hide();
+      if (sessions.problem === undefined) {
+        item.hide();
+        return;
+      }
+      item.text = "$(warning) Changes not tracked";
+      item.tooltip = `Agent Change Guard could not start a session: ${sessions.problem}. The next message tries again.`;
+      item.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+      item.show();
       return;
     }
     const count = active.changedFiles.length;
@@ -263,27 +300,189 @@ async function restoreCheckpoint(
   if (!node) {
     return;
   }
-  const confirm = await vscode.window.showWarningMessage(
-    `Restore the workspace to the end of "${node.checkpoint.label}"? ` +
-      `Files changed by later turns are rewound; earlier work is kept.`,
-    { modal: true },
-    "Restore",
-  );
-  if (confirm !== "Restore") {
+  const session = sessions.getSession(node.sessionId);
+  if (!session) {
     return;
   }
-  const { restored, skipped } = await sessions.restoreToCheckpoint(
-    node.sessionId,
-    node.index,
+  const { label } = node.checkpoint;
+  const plan = sessions.planRestore(session, node.index);
+  const confirmed = await confirmPlan(
+    `Restore the workspace to the end of "${label}"?`,
+    "Files changed since then, by later turns or by a revert, go back to how that turn left them. Other files are kept.",
+    plan,
+    "Restore",
   );
-  if (skipped.length > 0) {
-    vscode.window.showWarningMessage(
-      `Restored ${restored} file${restored === 1 ? "" : "s"}; could not restore: ${skipped.join(", ")}`,
+  if (!confirmed) {
+    return;
+  }
+  const result = await sessions.restoreToCheckpoint(session.id, node.index, plan);
+  void reportResult(sessions, session.id, `Restored to "${label}"`, result);
+}
+
+// ---- Confirming, reporting and undoing reverts ------------------------------
+
+/** "a.ts, b.ts, c.ts and 4 more" */
+function fileList(paths: string[], max = 5): string {
+  const shown = paths.slice(0, max).join(", ");
+  return paths.length > max ? `${shown} and ${paths.length - max} more` : shown;
+}
+
+function fileCount(count: number): string {
+  return `${count} file${count === 1 ? "" : "s"}`;
+}
+
+/** "demo.mp4 (no earlier copy was stored…); a.ts, b.ts (…)" */
+function skippedList(skipped: SkippedFile[]): string {
+  const byReason = new Map<string, string[]>();
+  for (const { path: p, reason } of skipped) {
+    byReason.set(reason, [...(byReason.get(reason) ?? []), p]);
+  }
+  return [...byReason]
+    .map(([reason, paths]) => `${fileList(paths)} (${reason})`)
+    .join("; ");
+}
+
+/**
+ * Say exactly what will happen to the user's files, and ask. False when the
+ * user declines, or when there is nothing that can be done.
+ */
+async function confirmPlan(
+  question: string,
+  context: string,
+  plan: FileAction[],
+  button: string,
+): Promise<boolean> {
+  const writes = plan.filter((a) => a.kind === "write");
+  const deletes = plan.filter((a) => a.kind === "delete");
+  const kept = plan.flatMap((a) => (a.kind === "keep" ? [a] : []));
+  if (writes.length + deletes.length === 0) {
+    if (kept.length > 0) {
+      vscode.window.showWarningMessage(
+        `Nothing was changed. Left as they are: ${skippedList(kept)}.`,
+      );
+    } else {
+      vscode.window.showInformationMessage("There is nothing to change.");
+    }
+    return false;
+  }
+  const detail = [context];
+  if (writes.length > 0) {
+    detail.push(
+      `${fileCount(writes.length)} will be put back to an earlier version: ` +
+        `${fileList(writes.map((a) => a.path))}. Edits you made to ` +
+        `${writes.length === 1 ? "it" : "them"} yourself since then are undone too.`,
     );
-  } else {
+  }
+  if (deletes.length > 0) {
+    detail.push(
+      `${fileCount(deletes.length)} did not exist then and will be DELETED ` +
+        `(moved to the trash, if there is one): ${fileList(deletes.map((a) => a.path), 15)}.`,
+    );
+  }
+  if (kept.length > 0) {
+    detail.push(`Left as they are: ${skippedList(kept)}.`);
+  }
+  detail.push("You can undo this afterwards.");
+  const choice = await vscode.window.showWarningMessage(
+    question,
+    { modal: true, detail: detail.join("\n\n") },
+    button,
+  );
+  return choice === button;
+}
+
+/** Say what was done, name every file that was left alone, and offer Undo. */
+async function reportResult(
+  sessions: SessionManager,
+  sessionId: string,
+  what: string,
+  result: ApplyResult,
+): Promise<void> {
+  const { written, deleted, skipped, undoId } = result;
+  const parts: string[] = [];
+  if (written > 0) {
+    parts.push(`${fileCount(written)} put back`);
+  }
+  if (deleted > 0) {
+    parts.push(`${fileCount(deleted)} removed`);
+  }
+  const buttons = undoId ? ["Undo"] : [];
+  const choice =
+    skipped.length > 0
+      ? await vscode.window.showWarningMessage(
+          `${parts.length > 0 ? `${what}: ${parts.join(", ")}` : "Nothing was changed"}. ` +
+            `Left as they were: ${skippedList(skipped)}.`,
+          ...buttons,
+        )
+      : await vscode.window.showInformationMessage(
+          `${what}${parts.length > 0 ? `: ${parts.join(", ")}` : ""}.`,
+          ...buttons,
+        );
+  if (choice === "Undo" && undoId) {
+    try {
+      await undoRewind(sessions, sessionId, undoId);
+    } catch (err) {
+      vscode.window.showErrorMessage(`Undo failed: ${(err as Error).message}`);
+    }
+  }
+}
+
+/** Undo the most recent revert or restore, from the command palette. */
+async function undoLatest(sessions: SessionManager): Promise<void> {
+  const latest = sessions.latestUndo();
+  if (!latest) {
     vscode.window.showInformationMessage(
-      `Restored ${restored} file${restored === 1 ? "" : "s"} to "${node.checkpoint.label}".`,
+      "There is no revert or restore to undo.",
     );
+    return;
+  }
+  const { session, point } = latest;
+  const choice = await vscode.window.showWarningMessage(
+    `Undo the last ${point.kind} in "${session.title}"?`,
+    {
+      modal: true,
+      detail:
+        `${fileCount(point.files.length)} will be as before the ${point.kind} ` +
+        `of ${new Date(point.createdAt).toLocaleString()}: ` +
+        `${fileList(point.files.map((f) => f.path))}.`,
+    },
+    "Undo",
+  );
+  if (choice === "Undo") {
+    await undoRewind(sessions, session.id, point.id);
+  }
+}
+
+async function undoRewind(
+  sessions: SessionManager,
+  sessionId: string,
+  undoId: string,
+): Promise<void> {
+  const point = sessions.getUndo(sessionId, undoId);
+  if (!point) {
+    vscode.window.showWarningMessage("This can no longer be undone.");
+    return;
+  }
+  const edited = await sessions.editedSince(sessionId, point);
+  if (edited.length > 0) {
+    const choice = await vscode.window.showWarningMessage(
+      `Undo the ${point.kind} and lose newer edits?`,
+      {
+        modal: true,
+        detail:
+          `Edited since the ${point.kind}: ${fileList(edited)}. ` +
+          `Undoing replaces those edits, and they cannot be brought back.`,
+      },
+      "Undo Anyway",
+    );
+    if (choice !== "Undo Anyway") {
+      return;
+    }
+  }
+  const { undoId: retry, ...result } = await sessions.undo(sessionId, undoId);
+  void reportResult(sessions, sessionId, `The ${point.kind} was undone`, result);
+  if (retry) {
+    console.error("Agent Change Guard: undo was incomplete", result.skipped);
   }
 }
 
@@ -360,14 +559,20 @@ async function openDiff(
   }
   const { sessionId, file } = node;
   const emptyUri = vscode.Uri.parse(`${EMPTY_SCHEME}:empty`);
+  if (!snapshots.hasSessionData(sessionId)) {
+    vscode.window.showWarningMessage(
+      `"${file.path}" cannot be compared: this session's stored copies were deleted, which happens when a session is accepted or gets old.`,
+    );
+    return;
+  }
 
+  const session = sessions.getSession(sessionId);
   let left: vscode.Uri;
   let right: vscode.Uri;
   let title: string;
 
   if (node.checkpointIndex !== undefined) {
     // Turn diff: state at previous checkpoint ↔ state at this checkpoint.
-    const session = sessions.getSession(sessionId);
     if (!session) {
       return;
     }
@@ -385,7 +590,7 @@ async function openDiff(
     const preUri = stateUri(snapshots, sessionId, file.path, pre, emptyUri);
     if (!preUri) {
       vscode.window.showWarningMessage(
-        `The previous state of "${file.path}" was too large to store and cannot be diffed.`,
+        `No earlier copy of "${file.path}" was stored (it was too large, or ignored at the time), so it cannot be diffed.`,
       );
       return;
     }
@@ -395,10 +600,42 @@ async function openDiff(
         ? emptyUri
         : snapshots.blobUri(sessionId, node.blobHash!);
     title = `${file.path} (turn ${node.checkpointIndex + 1})`;
+  } else if (node.pending && session && sessions.wasInTurn(session, file.path)) {
+    // In-progress turn: what an earlier turn left ↔ current workspace file. A
+    // file no turn has changed yet is still as in the baseline (see below).
+    const last = sessions.resolveStateAt(
+      session,
+      session.checkpoints.length - 1,
+      file.path,
+    );
+    const lastUri = stateUri(snapshots, sessionId, file.path, last, emptyUri);
+    if (!lastUri) {
+      vscode.window.showWarningMessage(
+        `No copy of "${file.path}" from the last turn is stored, so it cannot be diffed.`,
+      );
+      return;
+    }
+    left = lastUri;
+    right =
+      file.status === "deleted"
+        ? emptyUri
+        : vscode.Uri.file(toAbsolutePath(file.path)!);
+    title = `${file.path} (last turn ↔ current)`;
   } else {
     // Cumulative diff: session baseline ↔ current workspace file.
     const workspaceUri = vscode.Uri.file(toAbsolutePath(file.path)!);
     const baselineUri = snapshots.baselineUri(sessionId, file.path);
+    if (
+      file.status !== "created" &&
+      !snapshots.hasBaseline(sessionId, file.path)
+    ) {
+      vscode.window.showWarningMessage(
+        snapshots.startState(sessionId, file.path).kind === "absent"
+          ? `"${file.path}" was not there when the session started, so there is nothing to compare it with. Open the turn that created it to see its content.`
+          : `No earlier copy of "${file.path}" is stored, so it cannot be diffed.`,
+      );
+      return;
+    }
     if (file.status === "created") {
       left = emptyUri; // no baseline
       right = workspaceUri;
@@ -466,22 +703,24 @@ async function revertFile(
     );
     return;
   }
-  const confirm = await vscode.window.showWarningMessage(
-    `Revert "${node.file.path}" to its baseline? This overwrites the current file.`,
-    { modal: true },
-    "Revert File",
-  );
-  if (confirm !== "Revert File") {
+  const session = sessions.getSession(node.sessionId);
+  if (!session) {
     return;
   }
-  try {
-    await sessions.revertSingleFile(node.sessionId, node.file);
-    vscode.window.showInformationMessage(`Reverted ${node.file.path}.`);
-  } catch (err) {
-    vscode.window.showErrorMessage(
-      `Revert failed: ${(err as Error).message}`,
-    );
+  const plan = sessions.planRevert(session, [node.file.path]);
+  if (
+    plan.length > 0 &&
+    !(await confirmPlan(
+      `Revert "${node.file.path}"?`,
+      `It goes back to how it was when the session started (${new Date(session.startedAt).toLocaleString()}).`,
+      plan,
+      "Revert File",
+    ))
+  ) {
+    return;
   }
+  const result = await sessions.revertSingleFile(session.id, node.file, plan);
+  void reportResult(sessions, session.id, `Reverted ${node.file.path}`, result);
 }
 
 async function revertSession(
@@ -491,19 +730,18 @@ async function revertSession(
   if (!session) {
     return;
   }
-  const count = session.changedFiles.length;
-  const confirm = await vscode.window.showWarningMessage(
-    `Revert all ${count} file${count === 1 ? "" : "s"} in "${session.title}" to baseline?`,
-    { modal: true },
+  const plan = sessions.planRevert(session);
+  const confirmed = await confirmPlan(
+    `Revert session "${session.title}"?`,
+    `Its files go back to how they were when the session started (${new Date(session.startedAt).toLocaleString()}).`,
+    plan,
     "Revert Session",
   );
-  if (confirm !== "Revert Session") {
+  if (!confirmed) {
     return;
   }
-  await sessions.revertSession(session.id);
-  vscode.window.showInformationMessage(
-    `Reverted session "${session.title}".`,
-  );
+  const result = await sessions.revertSession(session.id, plan);
+  void reportResult(sessions, session.id, `Reverted session "${session.title}"`, result);
 }
 
 async function markAccepted(
@@ -513,9 +751,28 @@ async function markAccepted(
   if (!session) {
     return;
   }
+  if (session.status === "accepted") {
+    vscode.window.showInformationMessage(`"${session.title}" is already accepted.`);
+    return;
+  }
+  const choice = await vscode.window.showWarningMessage(
+    `Accept session "${session.title}"?`,
+    {
+      modal: true,
+      detail:
+        "Your files stay as they are now. The saved copies and the undo " +
+        "history of this session are deleted for good: it can no longer be " +
+        "reverted, restored or compared." +
+        (session.status === "active" ? " The session also ends." : ""),
+    },
+    "Accept",
+  );
+  if (choice !== "Accept") {
+    return;
+  }
   await sessions.markAccepted(session.id);
   vscode.window.showInformationMessage(
-    `Accepted session "${session.title}". Files kept; snapshot discarded.`,
+    `Accepted session "${session.title}". Files kept; saved copies deleted.`,
   );
 }
 
@@ -541,10 +798,15 @@ async function removeSession(
 
 async function pickSession(
   sessions: SessionManager,
+  allowed: (session: AgentSession) => boolean = () => true,
 ): Promise<AgentSession | undefined> {
-  const all = sessions.getSessions();
+  const all = sessions.getSessions().filter(allowed);
   if (all.length === 0) {
-    vscode.window.showInformationMessage("No agent sessions yet.");
+    vscode.window.showInformationMessage(
+      sessions.getSessions().length === 0
+        ? "No agent sessions yet."
+        : "No session can be reverted: their stored copies were deleted, which happens when a session is accepted or gets old.",
+    );
     return undefined;
   }
   const picked = await vscode.window.showQuickPick(
@@ -560,8 +822,9 @@ async function pickSession(
 
 async function pickFile(
   sessions: SessionManager,
+  allowed?: (session: AgentSession) => boolean,
 ): Promise<Extract<TreeNode, { kind: "file" }> | undefined> {
-  const session = await pickSession(sessions);
+  const session = await pickSession(sessions, allowed);
   if (!session) {
     return undefined;
   }

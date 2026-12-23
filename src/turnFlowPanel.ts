@@ -248,7 +248,7 @@ export class TurnFlowPanel {
       };
     } else {
       const file = session.pendingFiles.find((f) => f.path === relPath);
-      node = file && { kind: "file", sessionId: session.id, file };
+      node = file && { kind: "file", sessionId: session.id, file, pending: true };
     }
     if (node) {
       await this.actions.openDiff(node, this.editorColumn());

@@ -91,6 +91,7 @@ type Parsed =
 const ABSENT: ContentState = { kind: "absent" };
 const BASELINE: ContentState = { kind: "baseline" };
 const WORKSPACE: ContentState = { kind: "workspace" };
+const UNKNOWN: ContentState = { kind: "unknown" };
 
 /**
  * Where each file's content stood at the start and at the end of a turn, from
@@ -130,10 +131,12 @@ export async function turnStates(
     ? new Map(session.checkpoints[checkpointIndex].files.map((f) => [f.path, f]))
     : undefined;
   const onDisk = closed ? new Set<string>() : new Set(changed.map((f) => f.path));
+  /** Changed files that existed before, whether or not a copy was stored. */
+  const existed = new Set(changed.filter((f) => f.status !== "created").map((f) => f.path));
 
   const stateBefore = (p: string): ContentState => {
     const f = before.get(p);
-    return f ? checkpointState(f) : baseline.has(p) ? BASELINE : ABSENT;
+    return f ? checkpointState(f) : baseline.has(p) ? BASELINE : existed.has(p) ? UNKNOWN : ABSENT;
   };
   const stateAfter = (p: string): ContentState => {
     const f = turnFiles?.get(p);
@@ -226,7 +229,7 @@ export class FileMaps {
     if (!this.snapshots.hasSessionData(session.id)) {
       return emptyMap(
         !closed,
-        "The stored copies for this session were deleted (this happens when a session is accepted), so its imports can no longer be read.",
+        "The stored copies for this session were deleted (this happens when a session is accepted or gets old), so its imports can no longer be read.",
       );
     }
     const resultKey = closed

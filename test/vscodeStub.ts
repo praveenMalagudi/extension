@@ -1,5 +1,6 @@
 // A minimal stand-in for the `vscode` module, so the extension's logic can be
 // run by `node --test` without VS Code. Only what the tested code touches.
+import * as fsp from "fs/promises";
 import * as path from "path";
 
 type Listener = (...args: any[]) => void;
@@ -52,12 +53,25 @@ export class FakeWatcher {
 /** Every watcher the code under test created, oldest first. */
 export const watchers: FakeWatcher[] = [];
 
+/** Paths moved to the trash, and whether there is one (remotes have none). */
+export const trash = { available: true, paths: [] as string[] };
+
 export const workspace = {
+  fs: {
+    delete: async (uri: { fsPath: string }, options?: { useTrash?: boolean }) => {
+      if (options?.useTrash && !trash.available) {
+        throw new Error("no trash");
+      }
+      await fsp.rm(uri.fsPath);
+      trash.paths.push(uri.fsPath);
+    },
+  },
   workspaceFolders: undefined as { uri: { fsPath: string } }[] | undefined,
   getConfiguration: (section?: string) => ({
     get: <T>(key: string, fallback?: T): T | undefined =>
       (settings[`${section}.${key}`] as T | undefined) ?? fallback,
   }),
+  registerTextDocumentContentProvider: () => disposable,
   createFileSystemWatcher: () => {
     const w = new FakeWatcher();
     watchers.push(w);
@@ -65,11 +79,58 @@ export const workspace = {
   },
 };
 
-export const window = {
-  showWarningMessage: async (..._args: unknown[]) => undefined,
-  showInformationMessage: async (..._args: unknown[]) => undefined,
-  showErrorMessage: async (..._args: unknown[]) => undefined,
+/** Every message shown to the user, and what the next modal one is answered with. */
+export const dialogs = {
+  shown: [] as { level: "info" | "warning" | "error"; text: string }[],
+  answer: undefined as string | undefined,
 };
+
+const show = (level: "info" | "warning" | "error") => async (text: string, ...rest: any[]) => {
+  dialogs.shown.push({ level, text });
+  return rest[0]?.modal ? dialogs.answer : undefined;
+};
+
+const disposable = { dispose() {} };
+
+/** Status bar items the code under test created. */
+export const statusItems: any[] = [];
+
+export const window = {
+  showWarningMessage: show("warning"),
+  showInformationMessage: show("info"),
+  showErrorMessage: show("error"),
+  withProgress: async <T>(_options: unknown, task: (p: unknown) => Promise<T>) => task({ report() {} }),
+  createStatusBarItem: () => {
+    const item = { text: "", visible: false, show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+    statusItems.push(item);
+    return item;
+  },
+  registerTreeDataProvider: () => disposable,
+  registerFileDecorationProvider: () => disposable,
+};
+
+/** Commands the extension registered, by id. */
+export const registered = new Map<string, (...args: any[]) => any>();
+
+/** Built-in commands the code under test ran, with their arguments. */
+export const executed: any[][] = [];
+
+export const commands = {
+  registerCommand: (id: string, handler: (...args: any[]) => any) => {
+    registered.set(id, handler);
+    return disposable;
+  },
+  executeCommand: async (...args: any[]) => void executed.push(args),
+};
+
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export enum StatusBarAlignment {
+  Left = 1,
+  Right = 2,
+}
 
 export enum ProgressLocation {
   Notification = 15,

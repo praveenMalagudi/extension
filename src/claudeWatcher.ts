@@ -3,9 +3,9 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { receiveMessage, reportOnce } from "./agentMessages";
 import { SessionManager } from "./sessionManager";
-import { AgentMessageSource } from "./types";
-import { getWorkspaceFolder, promptLabel } from "./utils";
+import { getWorkspaceFolder } from "./utils";
 
 const POLL_MS = 2000;
 
@@ -19,7 +19,7 @@ const POLL_MS = 2000;
  * to the *previous* turn, so they are folded into a checkpoint labelled with
  * that turn's message.
  *
- * Optionally (off by default) a session is auto-started on the first message
+ * Unless that is turned off, a session is auto-started on the first message
  * when none is active.
  */
 export class ClaudeWatcher implements vscode.Disposable {
@@ -35,6 +35,9 @@ export class ClaudeWatcher implements vscode.Disposable {
 
   constructor(private readonly sessions: SessionManager) {
     this.timer = setInterval(() => void this.poll(), POLL_MS);
+    // Take note of the existing transcripts now: a message sent before the
+    // first scan would be taken for history.
+    void this.poll();
   }
 
   /** `/Users/me/proj` -> `-Users-me-proj`, matching Claude Code's layout. */
@@ -58,8 +61,10 @@ export class ClaudeWatcher implements vscode.Disposable {
     this.busy = true;
     try {
       await this.scan();
-    } catch {
-      // Never let transcript parsing break the extension.
+    } catch (err) {
+      // Transcript trouble must not break the extension, but it has to be seen:
+      // without the messages, changes end up under the wrong turn.
+      reportOnce("Claude Code's messages could not be read, so turns may be missing", err);
     } finally {
       this.busy = false;
     }
@@ -82,19 +87,18 @@ export class ClaudeWatcher implements vscode.Disposable {
       // otherwise the first message of the first conversation would be lost.
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
         this.initialized = true;
+        return;
       }
-      return;
+      throw err;
     }
     const transcripts = entries.filter((e) => e.endsWith(".jsonl"));
 
     // First scan: record current sizes without processing, so history from
-    // before the extension loaded is not replayed as new messages.
+    // before the extension loaded is not replayed as new messages. Their lines
+    // are counted only if they grow: this runs at every window start.
     if (!this.initialized) {
       for (const name of transcripts) {
-        const file = path.join(dir, name);
-        const size = await this.fileSize(file);
-        this.offsets.set(name, size);
-        this.nextLineNumbers.set(name, await this.nextLineNumber(file, size));
+        this.offsets.set(name, await this.fileSize(path.join(dir, name)));
       }
       this.initialized = true;
       return;
@@ -107,57 +111,44 @@ export class ClaudeWatcher implements vscode.Disposable {
       if (size <= offset) {
         if (size < offset) {
           this.offsets.set(name, size); // truncated/rotated
-          this.nextLineNumbers.set(name, await this.nextLineNumber(file, size));
+          this.nextLineNumbers.delete(name);
           this.remainders.delete(name);
         }
         continue;
       }
       const chunk = await this.readRange(file, offset, size);
-      this.offsets.set(name, size);
       if (chunk === undefined) {
-        continue;
+        continue; // Reported; read again on the next poll.
       }
+      this.offsets.set(name, size);
       const text = (this.remainders.get(name) ?? "") + chunk;
       const lines = text.split("\n");
       this.remainders.set(name, lines.pop() ?? "");
-      let lineNumber = this.nextLineNumbers.get(name) ?? 1;
+      let lineNumber =
+        this.nextLineNumbers.get(name) ??
+        (await this.nextLineNumber(file, offset));
       for (const line of lines) {
         const prompt = extractUserPrompt(line);
         if (prompt) {
-          await this.onUserPrompt(prompt, {
-            agent: "claude",
-            transcriptPath: file,
-            sessionId: claudeSessionId(name),
-            lineNumber,
-          });
+          await receiveMessage(
+            this.sessions,
+            {
+              text: prompt,
+              source: {
+                agent: "claude",
+                transcriptPath: file,
+                sessionId: claudeSessionId(name),
+                lineNumber,
+              },
+              sentAt: messageTime(line),
+            },
+            this.config().get<boolean>("autoStartSession", true),
+          );
         }
         lineNumber++;
       }
       this.nextLineNumbers.set(name, lineNumber);
       this.sessions.transcriptGrew(file);
-    }
-  }
-
-  private async onUserPrompt(
-    prompt: string,
-    source: AgentMessageSource,
-  ): Promise<void> {
-    const label = promptLabel(prompt);
-    const session = this.sessions.getActiveSession();
-    if (session) {
-      await this.sessions.beginTurn(session, label, source);
-      return;
-    }
-    if (this.config().get<boolean>("autoStartSession", false)) {
-      try {
-        const started = await this.sessions.startSession(label, "claude");
-        await this.sessions.beginTurn(started, label, source);
-        vscode.window.showInformationMessage(
-          `Agent Change Guard: started session for Claude Code — "${label}"`,
-        );
-      } catch {
-        // A session raced into existence; ignore.
-      }
     }
   }
 
@@ -188,7 +179,10 @@ export class ClaudeWatcher implements vscode.Disposable {
       const buf = Buffer.alloc(end - start);
       const { bytesRead } = await handle.read(buf, 0, buf.length, start);
       return buf.subarray(0, bytesRead).toString("utf8");
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        reportOnce("a Claude Code transcript could not be read, so turns may be missing", err);
+      }
       return undefined;
     } finally {
       await handle?.close();
@@ -213,6 +207,57 @@ function countNewlines(text: string): number {
 }
 
 /**
+ * What the IDE extensions put in front of a message: the file that is open,
+ * the text that is selected. One element each, before the user's own text.
+ */
+const IDE_CONTEXT_RE = /^(?:\s*<(ide_[a-z_]+)\b[^>]*>[\s\S]*?<\/\1>)+\s*/;
+const PASTED_RE = /<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>/g;
+
+/**
+ * A message that begins with pasted text, with the user's own words moved to
+ * the front: they say what the turn is about, and turns are labelled with
+ * the beginning of their message.
+ */
+function ownWordsFirst(text: string): string {
+  const pasted = [...text.matchAll(PASTED_RE)].map((m) => m[1].trim());
+  const own = text.replace(PASTED_RE, " ").trim();
+  return [own, ...pasted].filter(Boolean).join("\n\n");
+}
+
+/** When a transcript entry was written, if it says. */
+export function messageTime(line: string): number | undefined {
+  try {
+    const time = Date.parse(JSON.parse(line).timestamp);
+    return Number.isNaN(time) ? undefined : time;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Cheap substring test: false means the line is certainly not a prompt. */
+export function mightBeUserPrompt(line: string): boolean {
+  return line.includes('"user"') || line.includes('"queued_command"');
+}
+
+/**
+ * The content of a message the user sent while Claude was working. It is not
+ * logged as a user entry but as an attachment, at the point where Claude got
+ * to see it. Automatic notices are delivered the same way, so only what is
+ * marked as coming from a person counts.
+ */
+function queuedMessage(entry: any): unknown {
+  const attachment = entry?.type === "attachment" ? entry.attachment : undefined;
+  return attachment?.type === "queued_command" &&
+    attachment.commandMode === "prompt" &&
+    attachment.origin?.kind === "human" &&
+    !attachment.isMeta &&
+    !entry.isMeta &&
+    !entry.isSidechain
+    ? attachment.prompt
+    : undefined;
+}
+
+/**
  * Extract the text of a genuine user prompt from one transcript JSONL line.
  * Returns undefined for assistant turns, tool results, meta entries, and
  * slash-command bookkeeping.
@@ -231,22 +276,26 @@ export function extractUserPrompt(line: string): string | undefined {
   // isCompactSummary: the "This session is being continued from a previous
   // conversation…" summary Claude Code writes when it compacts a long chat.
   // It is not something the user said, so it must not start a turn.
-  if (entry?.type !== "user" || entry.isMeta || entry.isCompactSummary) {
+  const queued = queuedMessage(entry);
+  if (
+    queued === undefined &&
+    (entry?.type !== "user" ||
+      entry.isMeta ||
+      entry.isCompactSummary ||
+      entry.message?.role !== "user")
+  ) {
     return undefined;
   }
-  const message = entry.message;
-  if (!message || message.role !== "user") {
-    return undefined;
-  }
+  const content = queued ?? entry.message.content;
   let text: string | undefined;
-  if (typeof message.content === "string") {
-    text = message.content;
-  } else if (Array.isArray(message.content)) {
+  if (typeof content === "string") {
+    text = content;
+  } else if (Array.isArray(content)) {
     // Tool results arrive as user-role entries; those are not prompts.
-    if (message.content.some((c: any) => c?.type === "tool_result")) {
+    if (content.some((c: any) => c?.type === "tool_result")) {
       return undefined;
     }
-    text = message.content
+    text = content
       .filter((c: any) => c?.type === "text" && typeof c.text === "string")
       .map((c: any) => c.text)
       .join(" ");
@@ -254,9 +303,18 @@ export function extractUserPrompt(line: string): string | undefined {
   if (!text) {
     return undefined;
   }
-  text = text.trim();
-  // Slash commands and harness bookkeeping start with tag markup.
-  if (!text || text.startsWith("<")) {
+  // Slash commands and harness bookkeeping start with tag markup, but so can
+  // a message. Newer versions record who an entry is from; in older ones,
+  // editor context and pasted text only ever come with a message.
+  let fromUser = queued !== undefined || entry.origin?.kind === "human";
+  const typed = text.replace(IDE_CONTEXT_RE, "");
+  fromUser ||= typed !== text;
+  text = typed.trim();
+  if (text.startsWith("<pasted_content")) {
+    fromUser = true;
+    text = ownWordsFirst(text);
+  }
+  if (!text || (text.startsWith("<") && !fromUser)) {
     return undefined;
   }
   // Claude Code records Esc / a declined tool as a user entry reading

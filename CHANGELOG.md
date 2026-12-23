@@ -2,6 +2,83 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- **Nothing was tracked until the Agent Changes view was opened.** The
+  extension now starts with the window, so the first message you send starts a
+  session, as described.
+- **Claude Code messages sent with a file open or text selected were skipped**,
+  and so were messages that begin with pasted text. Their changes were counted
+  under the message before. Each is now a turn of its own, and turns that begin
+  with pasted text are labelled with your own words.
+- **Revert and Restore could delete files that were there before the session.**
+  A file with no stored copy was taken for one the agent had created. That was
+  wrong for files over the size limit (after a window reload, all of them were
+  listed as created), for files that were ignored when the session started, and
+  for every file of an accepted session. A session now records what it did not
+  copy, and a file is deleted only when it is known to be new. Files that
+  cannot be put back are left alone and listed.
+- Sessions started by 0.3.0 or older have no such record, so Revert and Restore
+  do not delete any file in them.
+- **Restore To Checkpoint missed files that a later turn had deleted or put
+  back** to their original content. They are now restored.
+- A folder deleted by the agent is recorded as the files it held, so reverting
+  brings them back. Before, the revert failed.
+- **Edits made while a session was starting could be missed**, or saved as the
+  original version of the file. The project is now watched while it is copied,
+  and a file that changed after your message but before it could be copied is
+  listed as changed and never put back to the wrong content.
+- **Restore To Checkpoint after a revert left files reverted** that only that
+  turn, or an earlier one, had changed.
+- **You are told when nothing is tracked.** If a session cannot be started (a
+  full disk, for example), a message and the status bar say so. The same goes
+  for transcripts that cannot be read and files that cannot be copied.
+- **Messages typed while Claude Code is working** now get a turn of their own.
+  Their changes were counted under the message before.
+- **After opening a window again, the current turn listed every file changed in
+  the session**, and Restore To Checkpoint announced files it had no need to
+  touch. Both now go by what changed since the last turn. A file too large to
+  store no longer shows up in later turns that did not change it.
+- In Change Flow, the diff of a running message no longer gets stuck on
+  "Loading the diff…".
+- Two sessions can no longer start at the same time.
+- A copy that was cut short (a full disk) is no longer kept as if it were whole.
+- Reverting no longer writes through a link that replaced a file.
+- Revert Session no longer says it succeeded when files could not be reverted.
+
+### Added
+
+- **Undo for Revert and Restore**, from the message that follows them or with
+  **Undo Last Revert or Restore**. You are warned if files were edited since.
+- **Limits on the space saved copies take.** The copies of sessions closed more
+  than 30 days ago are deleted, and so are the oldest ones when a project's
+  copies take more than 1 GB. The active session is never touched, the sessions
+  stay listed, and you are told what was deleted. Change or turn off the limits
+  with `agentChangeGuard.storage.keepDays` and `agentChangeGuard.storage.maxMB`.
+
+### Changed
+
+- The confirmation lists the files that will be put back, deleted and left
+  alone. Deleted files go to the trash where there is one.
+- **Mark as Accepted asks first**, because it deletes the saved copies and the
+  undo history for good.
+- Clicking a file of the current turn compares it with how the last turn left
+  it. To compare it with the start of the session, run **Open Diff** from the
+  Command Palette.
+- After 7 days without a message, the next message starts a new session instead
+  of adding to the old one, which stays listed. Sessions you started yourself
+  go on. See `agentChangeGuard.newSessionAfterIdleDays`.
+- Opening a window no longer reads every file of the project again, only those
+  whose size or time changed.
+- Accepted sessions no longer offer Revert or Restore: their stored copies are
+  gone.
+- A message does not start a session by itself in a window opened on your home
+  folder or one above it, because that would copy all of it. **Start Session**
+  still does.
+- Opening a window no longer reads through every old transcript.
+
 ## [0.3.0] — 2026-12-21
 
 ![Change Flow: open a message's graph, select a file to see what connects to it, filter, go full screen, and move between messages](docs/images/change-flow-demo.gif)

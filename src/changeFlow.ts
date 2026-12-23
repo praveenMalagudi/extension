@@ -89,7 +89,7 @@ export class ChangeFlows {
     if (!this.snapshots.hasSessionData(session.id)) {
       return this.empty(
         meta,
-        "The stored copies for this session were deleted (this happens when a session is accepted), so this message's changes can no longer be read.",
+        "The stored copies for this session were deleted (this happens when a session is accepted or gets old), so this message's changes can no longer be read.",
       );
     }
     const indexStats = await this.index.ensure(progress);

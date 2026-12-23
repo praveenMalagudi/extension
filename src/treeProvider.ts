@@ -34,7 +34,7 @@ import { toAbsolutePath } from "./utils";
  *   │   └─ "Agent steps" (from the transcript) — when the turn has one
  *   │       └─ step (└─ subagent steps)
  *   ├─ "Current turn" group (pending changes)  — only when checkpoints exist
- *   │   └─ file (diff = baseline ↔ current)
+ *   │   └─ file (diff = last turn ↔ current)
  *   └─ file (diff = baseline ↔ current)        — flat, when no checkpoints
  */
 export type TreeNode =
@@ -63,6 +63,8 @@ export type TreeNode =
       /** Set when the file belongs to a checkpoint (turn diff). */
       checkpointIndex?: number;
       blobHash?: string;
+      /** Belongs to the in-progress turn: its diff is against the last turn. */
+      pending?: boolean;
       /** Changed in its turn, but no recorded agent step wrote it. */
       unexplained?: boolean;
     }
@@ -149,7 +151,7 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       case "usage":
         return this.usageItem(node);
       case "checkpoint":
-        return this.checkpointItem(node.index, node.checkpoint);
+        return this.checkpointItem(node);
       case "pendingGroup":
         return this.pendingGroupItem(node.session);
       case "file":
@@ -259,6 +261,7 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
             kind: "file",
             sessionId: node.session.id,
             file,
+            pending: true,
           }) as TreeNode,
       );
     }
@@ -277,8 +280,10 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
       totals[agent] ? [{ agent, total: totals[agent]! }] : [],
     );
     const tokens = used.reduce((sum, u) => sum + totalTokens(u.total), 0);
+    const rewindable = this.sessions.canRewind(session);
     item.description =
       `${session.status} · ${count} file${count === 1 ? "" : "s"}` +
+      (rewindable || session.status === "accepted" ? "" : " · copies deleted") +
       (turns > 0 ? ` · ${turns} turn${turns === 1 ? "" : "s"}` : "") +
       (used.length > 0
         ? ` · ${partial ? "≥ " : ""}${formatTokens(tokens)} tokens`
@@ -300,11 +305,15 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     item.iconPath = new vscode.ThemeIcon(
       session.status === "active" ? "play-circle" : "history",
     );
-    // contextValue drives the right-click menu; ".active" exposes End Session.
+    // contextValue drives the right-click menu; ".active" exposes End Session,
+    // and ".accepted" hides Revert: the stored copies are gone, because the
+    // session was accepted or because it was old (see cleanStorage).
     item.contextValue =
       session.status === "active"
         ? "agentSession.active"
-        : "agentSession";
+        : rewindable
+          ? "agentSession"
+          : "agentSession.accepted";
     return item;
   }
 
@@ -335,10 +344,17 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     return item;
   }
 
+  /** Without its stored copies, nothing of a session can be put back. */
+  private canRewind(sessionId: string): boolean {
+    const session = this.sessions.getSession(sessionId);
+    return session !== undefined && this.sessions.canRewind(session);
+  }
+
   private checkpointItem(
-    index: number,
-    checkpoint: Checkpoint,
+    node: Extract<TreeNode, { kind: "checkpoint" }>,
   ): vscode.TreeItem {
+    const { index, checkpoint } = node;
+    const rewindable = this.canRewind(node.sessionId);
     const item = new vscode.TreeItem(
       `${index + 1}. ${checkpoint.label}`,
       vscode.TreeItemCollapsibleState.Collapsed,
@@ -355,17 +371,32 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         sourceTooltip(checkpoint.source),
     );
     appendUsage(tooltip, checkpoint.source?.agent, checkpoint.usage);
-    tooltip.appendMarkdown(`Right-click to restore the workspace to this point.`);
+    tooltip.appendMarkdown(
+      rewindable
+        ? `Right-click to restore the workspace to this point.`
+        : `The stored copies of this session were deleted, so it can no longer be restored.`,
+    );
     item.tooltip = tooltip;
     item.iconPath = new vscode.ThemeIcon("milestone");
-    item.contextValue = checkpoint.source
-      ? "agentCheckpoint.source"
-      : "agentCheckpoint";
+    item.contextValue =
+      (checkpoint.source ? "agentCheckpoint.source" : "agentCheckpoint") +
+      (rewindable ? "" : ".accepted");
     return item;
   }
 
   private async pendingGroupItem(session: AgentSession): Promise<vscode.TreeItem> {
     const count = session.pendingFiles.length;
+    if (session.status !== "active" && session.checkpoints.length > 0) {
+      // A closed session has no running turn: this is what a restore changed.
+      const item = new vscode.TreeItem(
+        "Changed since the last turn",
+        vscode.TreeItemCollapsibleState.Collapsed,
+      );
+      item.description = `${count} file${count === 1 ? "" : "s"}`;
+      item.iconPath = new vscode.ThemeIcon("history");
+      item.contextValue = "agentPendingGroup";
+      return item;
+    }
     const agent = session.currentTurnSource?.agent;
     const { current } = await this.sessions.usageOf(session);
     // The turn stays open until the next message arrives, but the agent may
@@ -423,9 +454,11 @@ export class AgentTreeProvider implements vscode.TreeDataProvider<TreeNode> {
         `or build step, another tool, or by you.`;
     }
     item.contextValue =
-      node.checkpointIndex === undefined
-        ? "agentChangedFile"
-        : "agentCheckpointFile";
+      node.checkpointIndex !== undefined
+        ? "agentCheckpointFile"
+        : this.canRewind(node.sessionId)
+          ? "agentChangedFile"
+          : "agentAcceptedFile";
     // Clicking the row opens the diff.
     item.command = {
       command: "agentChangeGuard.openDiff",

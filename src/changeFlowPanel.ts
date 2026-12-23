@@ -165,7 +165,7 @@ export class ChangeFlowPanel {
       };
     } else {
       const file = session.pendingFiles.find((f) => f.path === relPath);
-      node = file && { kind: "file", sessionId: session.id, file };
+      node = file && { kind: "file", sessionId: session.id, file, pending: true };
     }
     if (node) {
       await this.actions.openDiff(node, this.editorColumn());
@@ -203,6 +203,9 @@ export class ChangeFlowPanel {
       return;
     }
     const { session, checkpoint, index } = resolved;
+    if (model.key !== turnKey(session, checkpoint)) {
+      return; // Another message was chosen; its graph is on the way.
+    }
     let message: Record<string, unknown>;
     try {
       const details = await this.flows.details(
@@ -268,7 +271,7 @@ export class ChangeFlowPanel {
     const label = checkpoint ? checkpoint.label : (session.currentTurnLabel ?? "Current message");
     const live = !checkpoint && session.status === "active";
     const meta: TurnMeta = {
-      key: `${session.id}:${checkpoint?.id ?? "pending"}`,
+      key: turnKey(session, checkpoint),
       sessionTitle: session.title,
       agent: checkpoint?.source?.agent ?? session.currentTurnSource?.agent ?? session.agent,
       position: checkpoint
@@ -373,6 +376,14 @@ export class ChangeFlowPanel {
     this.disposables.forEach((d) => d.dispose());
     this.panel.dispose();
   }
+}
+
+/** Identifies the message a model was built for. */
+function turnKey(
+  session: AgentSession,
+  checkpoint: AgentSession["checkpoints"][number] | undefined,
+): string {
+  return `${session.id}:${checkpoint?.id ?? "pending"}`;
 }
 
 /** The files a message changed, from the checkpoint (or the pending list). */

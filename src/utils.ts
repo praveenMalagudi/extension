@@ -43,6 +43,18 @@ export function getMaxSnapshotBytes(): number {
   return Math.max(1, mb) * 1024 * 1024;
 }
 
+/**
+ * Why something failed, for the user. A file system error reads "ENOSPC: no
+ * space left on device, copyfile '/long/path' -> …": the paths are left out.
+ */
+export function errorReason(err: unknown): string {
+  const { code, message } = (err ?? {}) as NodeJS.ErrnoException;
+  if (!message) {
+    return String(err);
+  }
+  return code && message.startsWith(`${code}: `) ? message.split(", ")[0] : message;
+}
+
 /** Generate a unique session id. */
 export function generateId(): string {
   return randomUUID();

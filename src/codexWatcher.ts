@@ -2,9 +2,10 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { receiveMessage, reportOnce } from "./agentMessages";
+import { messageTime } from "./claudeWatcher";
 import { SessionManager } from "./sessionManager";
-import { AgentMessageSource } from "./types";
-import { getWorkspaceFolder, promptLabel } from "./utils";
+import { getWorkspaceFolder } from "./utils";
 
 // Turn Flow test change: harmless comment, safe to discard.
 const POLL_MS = 2000;
@@ -43,6 +44,9 @@ export class CodexWatcher implements vscode.Disposable {
 
   constructor(private readonly sessions: SessionManager) {
     this.timer = setInterval(() => void this.poll(), POLL_MS);
+    // Take note of the existing transcripts now: a message sent before the
+    // first scan would be taken for history.
+    void this.poll();
   }
 
   private sessionsRoot(): string {
@@ -79,8 +83,10 @@ export class CodexWatcher implements vscode.Disposable {
     this.busy = true;
     try {
       await this.scan();
-    } catch {
-      // Never let transcript parsing break the extension.
+    } catch (err) {
+      // Transcript trouble must not break the extension, but it has to be seen:
+      // without the messages, changes end up under the wrong turn.
+      reportOnce("Codex's messages could not be read, so turns may be missing", err);
     } finally {
       this.busy = false;
     }
@@ -99,8 +105,11 @@ export class CodexWatcher implements vscode.Disposable {
       let entries: string[];
       try {
         entries = await fsp.readdir(dir);
-      } catch {
-        continue; // No sessions on this date.
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+          continue; // No sessions on this date.
+        }
+        throw err;
       }
       for (const name of entries) {
         if (name.endsWith(".jsonl")) {
@@ -110,12 +119,11 @@ export class CodexWatcher implements vscode.Disposable {
     }
 
     // First scan: record current sizes without processing, so history from
-    // before the extension loaded is not replayed as new messages.
+    // before the extension loaded is not replayed as new messages. Their lines
+    // are counted only if they grow: this runs at every window start.
     if (!this.initialized) {
       for (const file of files) {
-        const size = await this.fileSize(file);
-        this.offsets.set(file, size);
-        this.nextLineNumbers.set(file, await this.nextLineNumber(file, size));
+        this.offsets.set(file, await this.fileSize(file));
       }
       this.initialized = true;
       return;
@@ -131,29 +139,39 @@ export class CodexWatcher implements vscode.Disposable {
       if (size <= offset) {
         if (size < offset) {
           this.offsets.set(file, size); // truncated/rotated
-          this.nextLineNumbers.set(file, await this.nextLineNumber(file, size));
+          this.nextLineNumbers.delete(file);
           this.remainders.delete(file);
         }
         continue;
       }
       const chunk = await this.readRange(file, offset, size);
-      this.offsets.set(file, size);
       if (chunk === undefined) {
-        continue;
+        continue; // Reported; read again on the next poll.
       }
+      this.offsets.set(file, size);
       const text = (this.remainders.get(file) ?? "") + chunk;
       const lines = text.split("\n");
       this.remainders.set(file, lines.pop() ?? "");
-      let lineNumber = this.nextLineNumbers.get(file) ?? 1;
+      let lineNumber =
+        this.nextLineNumbers.get(file) ??
+        (await this.nextLineNumber(file, offset));
       for (const line of lines) {
         const prompt = extractUserPrompt(line);
         if (prompt) {
-          await this.onUserPrompt(prompt, {
-            agent: "codex",
-            transcriptPath: file,
-            sessionId: this.sessionIds.get(file) ?? codexSessionId(file),
-            lineNumber,
-          });
+          await receiveMessage(
+            this.sessions,
+            {
+              text: prompt,
+              source: {
+                agent: "codex",
+                transcriptPath: file,
+                sessionId: this.sessionIds.get(file) ?? codexSessionId(file),
+                lineNumber,
+              },
+              sentAt: messageTime(line),
+            },
+            this.config().get<boolean>("autoStartSession", true),
+          );
         }
         lineNumber++;
       }
@@ -231,37 +249,6 @@ export class CodexWatcher implements vscode.Disposable {
     return { sessionId: codexSessionId(file) };
   }
 
-  private async onUserPrompt(
-    prompt: string,
-    source: AgentMessageSource,
-  ): Promise<void> {
-    const label = promptLabel(prompt);
-    const session = this.sessions.getActiveSession();
-    if (session) {
-      await this.sessions.beginTurn(session, label, source);
-      return;
-    }
-    if (this.config().get<boolean>("autoStartSession", true)) {
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Window,
-          title: "Agent Change Guard: snapshotting workspace…",
-        },
-        async () => {
-          try {
-            const started = await this.sessions.startSession(label, "codex");
-            await this.sessions.beginTurn(started, label, source);
-            vscode.window.showInformationMessage(
-              `Agent Change Guard: tracking Codex session — "${label}"`,
-            );
-          } catch {
-            // A session raced into existence; ignore.
-          }
-        },
-      );
-    }
-  }
-
   private async nextLineNumber(file: string, size: number): Promise<number> {
     if (size === 0) {
       return 1;
@@ -289,7 +276,10 @@ export class CodexWatcher implements vscode.Disposable {
       const buf = Buffer.alloc(end - start);
       const { bytesRead } = await handle.read(buf, 0, buf.length, start);
       return buf.subarray(0, bytesRead).toString("utf8");
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        reportOnce("a Codex transcript could not be read, so turns may be missing", err);
+      }
       return undefined;
     } finally {
       await handle?.close();

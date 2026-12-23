@@ -5,6 +5,7 @@ import * as readline from "readline";
 import {
   extractUserPrompt as extractClaudePrompt,
   isInterruptNotice,
+  mightBeUserPrompt as mightBeClaudePrompt,
 } from "./claudeWatcher";
 import {
   extractUserPrompt as extractCodexPrompt,
@@ -144,7 +145,7 @@ interface PromptFormat {
 
 function promptFormat(agent: AgentMessageSource["agent"]): PromptFormat {
   return agent === "claude"
-    ? { mightBe: (line) => line.includes('"user"'), extract: extractClaudePrompt }
+    ? { mightBe: mightBeClaudePrompt, extract: extractClaudePrompt }
     : { mightBe: mightBeCodexPrompt, extract: extractCodexPrompt };
 }
 

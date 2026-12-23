@@ -7,6 +7,13 @@ import { TurnTraces } from "../src/turnTrace";
 import { AgentSession } from "../src/types";
 import { setWorkspace } from "./vscodeStub";
 
+/** Wait for something the code under test does in the background. */
+export async function waitFor(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !done(); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 /** An in-memory stand-in for a Memento. */
 class Memory {
   private data = new Map<string, unknown>();
@@ -19,6 +26,8 @@ class Memory {
 }
 
 export interface Fixture {
+  /** The extension context the session manager was made with. */
+  context: any;
   root: string;
   storage: string;
   snapshots: SnapshotManager;
@@ -58,6 +67,7 @@ export async function makeFixture(initial: Record<string, string>): Promise<Fixt
   const sessions = new SessionManager(context, snapshots, new TurnTraces());
   const session = await sessions.startSession("test session");
   return {
+    context,
     root,
     storage,
     snapshots,

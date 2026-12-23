@@ -6,8 +6,11 @@ the box, and with Cursor Agent or manual work via sessions and manual
 checkpoints, in VS Code or Cursor.
 
 **It never touches git.** Baselines and checkpoints are plain file copies kept
-in the extension's private storage, so reverting can't wipe your uncommitted
-work, your index, or your stash.
+in the extension's private storage, so reverting leaves your commits, index and
+stash alone. Uncommitted work from before the session is part of the baseline.
+Reverting a file does undo *every* edit made to it since the session started,
+including your own, so each revert says what it will change first and can be
+undone.
 
 ## Why
 
@@ -49,9 +52,18 @@ the agent's own summary.
   flagged in the sidebar and in Turn Flow.
 - **Agent Changes** activity-bar view: sessions → turns → files, with
   `Created` / `Modified` / `Deleted` badges.
-- Built-in diffs: per-turn (before ↔ after the turn) and cumulative
+- Built-in diffs: per-turn (before ↔ after the turn, or ↔ now for the current
+  one) and, with **Open Diff** in the Command Palette, for the whole session
   (baseline ↔ current).
 - Revert a single file, revert a whole session, or accept and keep changes.
+- **Undo a revert or restore**: click **Undo** in the message that follows it,
+  or run `Agent Change Guard: Undo Last Revert or Restore`. The last 10 of each
+  session are kept for as long as its saved copies are.
+- **Tells you when it is not tracking**: if a session cannot be started, a
+  message and the status bar say so.
+- **Only new files are deleted**: reverting removes a file only when it is
+  known not to have existed at that point, and moves it to the trash. Anything
+  else it cannot put back is left alone and listed.
 - Explorer badges (✦) on files changed during the active session.
 - Status bar counter showing changes and turns while recording.
 - Content-based detection: files only appear if their bytes actually changed;
@@ -145,7 +157,7 @@ around it. Every message has its own graph.
   and the files directly connected to it appear around it. **Filters** adds
   created and deleted files, imported files, dependents, indirect dependents,
   files connected to only one changed file, or only files that use changed
-  code. With no file selected, the side panel lists every change by folder.
+  code. With no file selected, the side panel lists the shown changes by folder.
 - Drag to pan, scroll to pan, Ctrl or Cmd with scroll (or + and −) to zoom,
   **F** to fit, **E** (or the expand button) for full screen, **/** to search
   files, functions and classes. Fit-to-screen never shrinks the text below a
@@ -217,6 +229,9 @@ All commands are in the command palette under `Agent Change Guard: …`.
 | `agentChangeGuard.claudeCode.autoStartSession` | `true` | Auto-start a session on the first Claude Code message when none is active. |
 | `agentChangeGuard.codex.autoCheckpoint` | `true` | Create a checkpoint per Codex turn while a session is active. |
 | `agentChangeGuard.codex.autoStartSession` | `true` | Auto-start a session on the first Codex message when none is active. |
+| `agentChangeGuard.newSessionAfterIdleDays` | `7` | After this many days without a message, the next one starts a new session. Sessions you started yourself go on. `0` = never. |
+| `agentChangeGuard.storage.keepDays` | `30` | Delete the saved copies of sessions closed this many days ago. `0` = keep them. |
+| `agentChangeGuard.storage.maxMB` | `1024` | Over this size (per project), delete the copies of the oldest closed sessions. The active session and those closed in the last day are kept. `0` = no limit. |
 
 ## How it works
 
@@ -233,15 +248,33 @@ Agent turns are detected by tailing transcript files: Claude Code under
 locally to extract message boundaries, labels, and source locations for the
 **Open Original Message** action.
 
-Because reverts and restores only write from these private copies, your git
-state and other uncommitted changes are left untouched. Accepting or removing
-a session deletes its stored data.
+Reverts and restores write from these private copies and never run git. The
+session also records which files existed at the start but were not copied, so
+they are never mistaken for files the agent created. Before a revert or restore
+touches a file, it is copied, which is what makes undo possible. Accepting or
+removing a session deletes its stored data, including those copies. So does
+time: see the `storage` settings. A session whose copies were deleted stays
+listed, but can no longer be reverted, restored or compared.
 
 ## Limitations
 
 - One session at a time; multi-root workspaces track only the first folder.
+- Sessions do not start by themselves in a window opened on your home folder or
+  one above it. Run **Start Session** to track it anyway.
 - Renames show as a delete plus a create.
-- Files over the size limit are listed but cannot be diffed or restored.
+- Files over the size limit are listed but cannot be diffed or restored, and
+  neither can files that were ignored when the session started. Revert and
+  Restore leave them as they are and say so.
+- In sessions started by version 0.3.0 or older, Revert and Restore do not
+  delete files, because those sessions did not record which files were already
+  there. End the session and start a new one to get full reverts.
+- An accepted session can no longer be reverted or restored, and neither can
+  one whose saved copies were deleted because it was old.
+- A file that changes after your first message but before it could be copied is
+  listed as changed, but its earlier content is not known, so it cannot be put
+  back.
+- Storage limits apply to a project when it is open. Copies of projects you no
+  longer open stay until you open them again.
 - Claude Code and Codex expose session/thread-level links, not documented
   message-level deep links; **Open Original Message** opens the closest
   supported platform location and falls back to the local transcript line.
@@ -265,6 +298,7 @@ src/
   extension.ts        // activation, command wiring, diffs, status bar
   sessionManager.ts   // session + checkpoint state, watcher, revert/restore
   snapshotManager.ts  // baseline copies + content-addressed checkpoint blobs
+  agentMessages.ts    // a new message: next turn, new session, or a visible error
   claudeWatcher.ts    // tails Claude Code transcripts -> turn boundaries
   codexWatcher.ts     // tails Codex CLI rollout transcripts -> turn boundaries
   treeProvider.ts     // the Agent Changes tree view

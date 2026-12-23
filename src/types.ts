@@ -27,6 +27,12 @@ export interface CheckpointFile {
    * (those cannot be diffed or restored for this checkpoint).
    */
   blobHash?: string;
+  /**
+   * Size and modification time of a file that has no blob: all there is to
+   * tell whether it changed again. Missing in checkpoints made by 0.3.0 or older.
+   */
+  size?: number;
+  mtime?: number;
 }
 
 /** Location of the agent message that produced a turn, when known. */
@@ -174,6 +180,33 @@ export interface TurnTrace {
   usage?: TurnUsage;
 }
 
+/** A file as it was just before a revert or restore touched it. */
+export interface UndoFile {
+  /** Workspace-relative path (POSIX separators). */
+  path: string;
+  /** False = there was no such file, so undoing removes it again. */
+  existed: boolean;
+  /** Hash of what the operation left there; undefined = it removed the file. */
+  leftHash?: string;
+}
+
+/**
+ * Everything needed to undo one revert or restore. The files' contents are
+ * kept in the snapshot store under this id.
+ */
+export interface UndoPoint {
+  id: string;
+  kind: "revert" | "restore";
+  createdAt: number;
+  files: UndoFile[];
+  /** What the session's status was, when the operation changed it. */
+  status?: SessionStatus;
+  /** The session's lists before the operation. */
+  changedFiles: AgentChangedFile[];
+  pendingFiles: AgentChangedFile[];
+  rewound?: string[];
+}
+
 export interface AgentSession {
   id: string;
   title: string;
@@ -184,12 +217,17 @@ export interface AgentSession {
   changedFiles: AgentChangedFile[];
   /** Turn-by-turn history. Empty for purely manual sessions. */
   checkpoints: Checkpoint[];
-  /** Changes since the last checkpoint (the in-progress turn). */
+  /**
+   * Changes since the last checkpoint (the in-progress turn). Unlike in
+   * `changedFiles`, the status is relative to that checkpoint.
+   */
   pendingFiles: AgentChangedFile[];
   /** Label for the in-progress turn (the latest user message). */
   currentTurnLabel?: string;
   /** Source for the in-progress turn's latest user message. */
   currentTurnSource?: AgentMessageSource;
+  /** When the in-progress turn's message was noticed. */
+  currentTurnAt?: number;
   status: SessionStatus;
   /** Tokens consumed by the turns closed so far, per agent. */
   usage?: SessionUsage;
@@ -202,4 +240,12 @@ export interface AgentSession {
   usagePartial?: boolean;
   /** Set once usage is tracked (or was backfilled) for this session. */
   usageVersion?: 1;
+  /** Reverts and restores that can still be undone, oldest first. */
+  undos?: UndoPoint[];
+  /**
+   * Files a revert put back after the session was closed. They no longer are
+   * as the last turn left them, which restoring to a turn has to know. (While
+   * a session is active, that is what `pendingFiles` says.)
+   */
+  rewound?: string[];
 }
