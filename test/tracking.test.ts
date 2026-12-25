@@ -5,12 +5,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { receiveMessage } from "../src/agentMessages";
-import { activate } from "../src/extension";
 import { SessionManager } from "../src/sessionManager";
 import { SnapshotManager } from "../src/snapshotManager";
-import { AgentTreeProvider } from "../src/treeProvider";
 import { TurnTraces } from "../src/turnTrace";
 import { AgentSession } from "../src/types";
+import { openSidebar, withExtension } from "./extensionFixture";
 import { Fixture, makeFixture } from "./helpers";
 import { dialogs, executed, registered, setSetting, statusItems, watchers } from "./vscodeStub";
 
@@ -439,30 +438,6 @@ test("a message after a week of silence starts a new session; one started by han
 // ---- The extension itself --------------------------------------------------------
 
 /** Run the whole extension on a workspace, with a home folder without transcripts. */
-async function withExtension(
-  files: Record<string, string>,
-  run: (fx: Fixture, sessions: SessionManager) => Promise<void>,
-): Promise<void> {
-  const fx = await makeFixture(files);
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acg-home-"));
-  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-  process.env.HOME = process.env.USERPROFILE = home;
-  const context = { ...fx.context, extensionUri: { fsPath: process.cwd() }, subscriptions: [] as any[] };
-  dialogs.shown.length = executed.length = 0;
-  try {
-    activate(context);
-    await run(fx, context.subscriptions[0]);
-  } finally {
-    dialogs.answer = undefined;
-    context.subscriptions.forEach((s: { dispose(): void }) => s.dispose());
-    for (const [k, v] of Object.entries(saved)) {
-      v === undefined ? delete process.env[k] : (process.env[k] = v);
-    }
-    await fx.cleanup();
-    fs.rmSync(home, { recursive: true, force: true });
-  }
-}
-
 test("Mark as Accepted asks first; the status bar says when nothing is tracked", async () => {
   await withExtension({ "a.txt": "a1" }, async (fx, sessions) => {
     const accept = registered.get("agentChangeGuard.markAccepted")!;
@@ -498,11 +473,11 @@ test("clicking a file of the current turn compares it with the last turn", async
     await fx.write("new.txt", "n2"); // Created by turn 1, so not in the baseline.
     await sessions.reconcile();
 
-    const nodes = await new AgentTreeProvider(sessions, new TurnTraces()).getChildren({ kind: "pendingGroup", session });
+    const sidebar = await openSidebar();
     const before: Record<string, string> = {};
-    for (const node of nodes) {
+    for (const file of session.pendingFiles) {
       executed.length = 0;
-      await registered.get("agentChangeGuard.openDiff")!(node);
+      await sidebar.send({ type: "openDiff", session: session.id, turn: "current", path: file.path });
       const [command, left, right] = executed[0] ?? [];
       assert.equal(command, "vscode.diff");
       const rel = path.basename(right.fsPath);

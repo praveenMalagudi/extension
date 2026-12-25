@@ -22,7 +22,16 @@ export class EventEmitter<T> {
 }
 
 export const Uri = {
-  file: (p: string) => ({ scheme: "file", fsPath: p, path: p, toString: () => `file://${p}` }),
+  file: (p: string) => ({
+    scheme: "file",
+    fsPath: p,
+    path: p,
+    query: "",
+    toString: () => `file://${p}`,
+    with(change: { scheme: string; query: string }) {
+      return { ...this, ...change };
+    },
+  }),
   joinPath: (base: { fsPath: string }, ...parts: string[]) => Uri.file(path.join(base.fsPath, ...parts)),
   parse: (s: string) => ({ scheme: s.split(":")[0], fsPath: s, path: s, toString: () => s }),
 };
@@ -53,6 +62,9 @@ export class FakeWatcher {
 /** Every watcher the code under test created, oldest first. */
 export const watchers: FakeWatcher[] = [];
 
+/** What the extension registered to give the content of its own URIs, by scheme. */
+export const contentProviders = new Map<string, any>();
+
 /** Paths moved to the trash, and whether there is one (remotes have none). */
 export const trash = { available: true, paths: [] as string[] };
 
@@ -71,7 +83,10 @@ export const workspace = {
     get: <T>(key: string, fallback?: T): T | undefined =>
       (settings[`${section}.${key}`] as T | undefined) ?? fallback,
   }),
-  registerTextDocumentContentProvider: () => disposable,
+  registerTextDocumentContentProvider: (scheme: string, provider: any) => {
+    contentProviders.set(scheme, provider);
+    return disposable;
+  },
   createFileSystemWatcher: () => {
     const w = new FakeWatcher();
     watchers.push(w);
@@ -95,6 +110,9 @@ const disposable = { dispose() {} };
 /** Status bar items the code under test created. */
 export const statusItems: any[] = [];
 
+/** Providers of the views the extension registered, by view id. */
+export const viewProviders = new Map<string, any>();
+
 export const window = {
   showWarningMessage: show("warning"),
   showInformationMessage: show("info"),
@@ -105,7 +123,10 @@ export const window = {
     statusItems.push(item);
     return item;
   },
-  registerTreeDataProvider: () => disposable,
+  registerWebviewViewProvider: (id: string, provider: any) => {
+    viewProviders.set(id, provider);
+    return disposable;
+  },
   registerFileDecorationProvider: () => disposable,
 };
 
@@ -115,12 +136,20 @@ export const registered = new Map<string, (...args: any[]) => any>();
 /** Built-in commands the code under test ran, with their arguments. */
 export const executed: any[][] = [];
 
+/** Built-in commands that an older editor does not have. */
+export const missingCommands = new Set<string>();
+
 export const commands = {
   registerCommand: (id: string, handler: (...args: any[]) => any) => {
     registered.set(id, handler);
     return disposable;
   },
-  executeCommand: async (...args: any[]) => void executed.push(args),
+  executeCommand: async (...args: any[]) => {
+    executed.push(args);
+    if (missingCommands.has(args[0])) {
+      throw new Error(`command '${args[0]}' not found`);
+    }
+  },
 };
 
 export class ThemeColor {

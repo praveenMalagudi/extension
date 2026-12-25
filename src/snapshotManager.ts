@@ -105,11 +105,6 @@ export class SnapshotManager {
     return path.join(this.sessionDir(sessionId), ...relPath.split("/"));
   }
 
-  /** URI to a file's baseline copy (used as the left side of a diff). */
-  baselineUri(sessionId: string, relPath: string): vscode.Uri {
-    return vscode.Uri.file(this.baselinePath(sessionId, relPath));
-  }
-
   /**
    * True while the session's stored copies exist. Accepting a session
    * deletes them, after which no earlier state can be read.
@@ -418,11 +413,6 @@ export class SnapshotManager {
 
   blobPath(sessionId: string, hash: string): string {
     return path.join(this.blobRoot, sessionId, hash);
-  }
-
-  /** URI to a stored blob (used as a diff side). */
-  blobUri(sessionId: string, hash: string): vscode.Uri {
-    return vscode.Uri.file(this.blobPath(sessionId, hash));
   }
 
   hasBlob(sessionId: string, hash: string): boolean {

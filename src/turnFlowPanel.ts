@@ -2,8 +2,8 @@ import { randomBytes } from "crypto";
 import * as fsp from "fs/promises";
 import * as vscode from "vscode";
 import { FileMap, FileMaps } from "./fileMap";
+import { TreeNode } from "./nodes";
 import { SessionManager } from "./sessionManager";
-import { TreeNode } from "./treeProvider";
 import {
   TurnTraces,
   collectWriters,

@@ -85,24 +85,32 @@ export function usageSummary(usage: TokenUsage): string {
   return `${formatTokens(inputTokens(usage))} in · ${formatTokens(usage.output)} out`;
 }
 
+/** A usage breakdown as label and number. */
+export function usageRows(usage: TokenUsage): [string, string][] {
+  const exact = (n: number) => n.toLocaleString("en-US");
+  return [
+    ["Total tokens", exact(totalTokens(usage))],
+    ["Fresh input", exact(usage.input)],
+    ["Cache read", exact(usage.cacheRead)],
+    ["Cache write", exact(usage.cacheWrite)],
+    ["Output (incl. reasoning)", exact(usage.output)],
+    ["Model requests", exact(usage.requests)],
+  ];
+}
+
+export const PARTIAL_TURN_NOTE =
+  "The turn was too long to read completely: these are lower bounds.";
+
 /** Full breakdown, one fact per line, for tooltips. */
 export function usageBreakdown(
   usage: TokenUsage & Partial<Pick<TurnUsage, "models" | "partial">>,
 ): string[] {
-  const exact = (n: number) => n.toLocaleString("en-US");
-  const lines = [
-    `Total tokens: ${exact(totalTokens(usage))}`,
-    `Fresh input: ${exact(usage.input)}`,
-    `Cache read: ${exact(usage.cacheRead)}`,
-    `Cache write: ${exact(usage.cacheWrite)}`,
-    `Output (incl. reasoning): ${exact(usage.output)}`,
-    `Model requests: ${exact(usage.requests)}`,
-  ];
+  const lines = usageRows(usage).map(([label, count]) => `${label}: ${count}`);
   if (usage.models?.length) {
     lines.push(`Model${usage.models.length === 1 ? "" : "s"}: ${usage.models.join(", ")}`);
   }
   if (usage.partial) {
-    lines.push("The turn was too long to read completely: these are lower bounds.");
+    lines.push(PARTIAL_TURN_NOTE);
   }
   return lines;
 }

@@ -1622,7 +1622,7 @@ function lastActivity(session: AgentSession): number {
 }
 
 /** When a closed session was last worked with, reverts and restores included. */
-function closedAt(session: AgentSession): number {
+export function closedAt(session: AgentSession): number {
   return Math.max(
     lastActivity(session),
     session.endedAt ?? 0,

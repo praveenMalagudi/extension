@@ -2,6 +2,43 @@
 
 All notable changes to the Agent Change Guard extension are documented here.
 
+## [0.4.0] — 2026-12-26
+
+### Changed
+
+- **New sidebar.** It shows one session at a time: how many files and lines
+  changed, **Accept all** and **Revert all**, and the messages, newest first.
+  Each message lists its files with the lines added and removed, a coloured
+  strip of the agent's steps (with failed ones named), its tokens, and buttons
+  for Turn Flow, Change Flow and Restore. Click the session's name to switch to
+  another one; its other actions are in the **⋯** menu.
+- Reverting, restoring, accepting and removing are confirmed in the sidebar when
+  they are started there, with the full list of files that will be put back,
+  deleted or left alone, and can be undone from there. Started from the Command
+  Palette, they ask in a dialog as before.
+- If files change while such a question is open, you are asked again instead of
+  something being done that was not listed.
+- **＋** while a session is recording offers to end it.
+
+### Added
+
+- **All files**: everything the session changed, compared with how it started,
+  and which messages changed each file. Before, this list was only there for
+  sessions without messages.
+- The message in progress lists its steps as they happen, not only once it is
+  finished.
+- Filter by file name or message.
+- **Search all sessions** for a checkpoint: click the session's name and type
+  part of a message, a file name or a session's name. A click on a result goes
+  to that message.
+- The list of sessions is in sections: recording now, recent (worked with in the
+  last 7 days) and older. The info icon next to a section says what is in it.
+- **Click a message to open all its diffs in one tab**, as for a commit. Files
+  that cannot be shown there are named. The arrow next to the message folds and
+  unfolds it.
+- Pointing at a message shows all of it, also when it is long, and keeps
+  showing it while the agent works.
+
 ## [0.3.1] — 2026-12-23
 
 ### Fixed
